@@ -744,7 +744,7 @@ app.post('/api/control', async (req, res) => {
  * GET /api/current — последний снимок из БД (быстрый, ~1 мин свежести)
  */
 /**
- * GET /api/schedules?[group=57.1&]startDate=YYYY-MM-DD&endDate=YYYY-MM-DD[&source=yasno|dtek][&versions=1]
+ * GET /api/schedules?[group=58.1&]startDate=YYYY-MM-DD&endDate=YYYY-MM-DD[&source=yasno|dtek][&versions=1]
  * Без group - по истории очередей (queueHistory.js): каждый день по очереди, действовавшей в этот день.
  * История графиков отключений: по каждому дню актуальная версия от каждого источника (+ все версии при versions=1).
  */
