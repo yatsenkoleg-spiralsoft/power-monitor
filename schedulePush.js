@@ -156,24 +156,46 @@ function createSchedulePushService({
         }
         const eff = effectiveDays(q.days, [today, tomorrow]);
         const hash = effectiveHash(eff);
-        const key = `schedule:${group}`;
-        const claim = await stateRepo.claimPush(key, hash, debounceMinutes);
+        // Ключ состояния один на все очереди: раньше был schedule:<очередь>, и при смене очереди (58.1 -> 57.1 -> 58.1)
+        // появлялся новый ключ, а возврат к старой очереди сравнивал бы со старым (устаревшим) состоянием.
+        // Очередь хранится в снимке: если она сменилась, изменение графика из-за самой смены не пушим, только запоминаем.
+        const key = PUSH_STATE_KEY;
         const hasSnap = typeof stateRepo.getSnapshot === 'function' && typeof stateRepo.saveSnapshot === 'function';
+        let prev = null, prevGroup = null;
+        if (hasSnap) {
+            try {
+                const marker = await stateRepo.getSnapshot(key);
+                if (marker && !Array.isArray(marker) && marker.group) prevGroup = marker.group;
+                const raw = await stateRepo.getSnapshot(`${key}:${group}`);
+                if (Array.isArray(raw)) prev = raw;
+            } catch (e) { log.error && log.error('schedule snapshot read:', e.message); }
+        }
+        const saveSnap = async () => { if (hasSnap) { try { await stateRepo.saveSnapshot(stateKey, eff); } catch (e) { log.error && log.error('schedule snapshot:', e.message); } } };
+        // отметка «какая очередь была последней»: пишем только когда она изменилась
+        const saveMarker = async () => { if (hasSnap && prevGroup !== group) { try { await stateRepo.saveSnapshot(key, { group }); prevGroup = group; } catch (e) { log.error && log.error('schedule marker:', e.message); } } };
+        // состояние новой очереди - в ключе stateKey; общий ключ хранит только то, какая очередь была последней
+        const stateKey = `${key}:${group}`;
+        const claim = await stateRepo.claimPush(stateKey, hash, debounceMinutes);
         if (!claim.claimed) {
-            if (claim.reason === 'initialized' && hasSnap) {
-                try { await stateRepo.saveSnapshot(key, eff); } catch (e) { log.error && log.error('schedule snapshot:', e.message); }
-            }
+            if (claim.reason === 'initialized') { await saveSnap(); await saveMarker(); }
+            else if (claim.reason === 'unchanged') { await saveMarker(); }
             return { pushed: false, reason: claim.reason, hash: hash.slice(0, 12) };
+        }
+        if (prevGroup && prevGroup !== group) {
+            await saveSnap();
+            await saveMarker();
+            log.log && log.log(`FCM: schedule_update group=${group} skipped=queue_changed (${prevGroup} -> ${group}), состояние обновлено без пуша`);
+            return { pushed: false, reason: 'queue_changed', hash: hash.slice(0, 12), text: '' };
         }
         let change = { text: '', days: [] };
         if (hasSnap) {
             try {
-                const prev = await stateRepo.getSnapshot(key);
                 if (prev) change = describeScheduleChange(prev, eff, { [today]: 'Сегодня', [tomorrow]: 'Завтра' });
-                await stateRepo.saveSnapshot(key, eff);
             } catch (e) {
                 log.error && log.error('schedule diff:', e.message);
             }
+            await saveSnap();
+            await saveMarker();
         }
         const hasContent = change.text.trim().length > 0 || (change.days && change.days.length > 0);
         if (!hasContent) {
@@ -188,4 +210,6 @@ function createSchedulePushService({
     return { check };
 }
 
-module.exports = { effectiveDays, effectiveHash, createMysqlPushStateRepo, createMemoryPushStateRepo, createSchedulePushService };
+const PUSH_STATE_KEY = 'schedule:history';
+
+module.exports = { PUSH_STATE_KEY, effectiveDays, effectiveHash, createMysqlPushStateRepo, createMemoryPushStateRepo, createSchedulePushService };

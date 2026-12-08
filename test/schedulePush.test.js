@@ -89,14 +89,14 @@ test('сервис: отсутствует snapshot, хеш изменился �
         group: '58.1', debounceMinutes: 5, now: clock, log: { log() {} },
     });
     assert.equal((await svc.check()).reason, 'initialized');
-    delete repo.snaps['schedule:58.1'];
+    delete repo.snaps['schedule:history:58.1'];
     days = { '2026-10-10': day({ status: 'ScheduleApplies', slots: [off(480, 600), off(1080, 1290)] }) };
     t = new Date('2026-10-10T12:06:00Z');
     const r = await svc.check();
     assert.equal(r.pushed, false);
     assert.equal(r.reason, 'empty_diff');
     assert.equal(sent.length, 0);
-    assert.ok(repo.snaps['schedule:58.1']);
+    assert.ok(repo.snaps['schedule:history:58.1']);
     days = { '2026-10-10': day({ status: 'ScheduleApplies', slots: [off(480, 600)] }) };
     t = new Date('2026-10-10T12:12:00Z');
     const r2 = await svc.check();
