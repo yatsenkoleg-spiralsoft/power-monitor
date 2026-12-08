@@ -10,6 +10,7 @@
  * Хранилище (repo) — см. scheduleRepo.js (MySQL) и test/memoryRepo.js (для тестов).
  */
 const crypto = require('crypto');
+const { createQueueHistory } = require('./queueHistory');
 
 const KYIV_TZ = 'Europe/Kiev';
 const YASNO_URL = process.env.YASNO_URL ||
@@ -144,6 +145,7 @@ function createScheduleService({
     timeoutMs = 8000,
     sources = { yasno: YASNO_URL, dtek: DTEK_URL },
     log = console,
+    history = createQueueHistory(),   // история очередей (с какой даты какая очередь), см. queueHistory.js
 } = {}) {
     if (!repo) throw new Error('schedules: repo is required');
     let lastLocalAttempt = 0;
@@ -235,20 +237,53 @@ function createScheduleService({
         return { success: true, group, startDate, endDate, timezone: KYIV_TZ, days, fetchState };
     }
 
-    return { maybeRefresh, refreshSource, store, query };
+    /**
+     * Графики за период по ИСТОРИИ очередей: каждый день берется по той очереди, которая действовала в этот день
+     * (до смены - старая, с даты смены - новая). Ответ как у query(), плюс dayGroups { 'YYYY-MM-DD': '57.1' }
+     * и groups (какие очереди участвовали). group в ответе - очередь на endDate.
+     */
+    async function queryHistory({ startDate, endDate, source = null, versions = false } = {}) {
+        const today = kyivDateKey(now());
+        startDate = startDate || addDays(today, -6);
+        endDate = endDate || addDays(today, 1);
+        if (!isDateKey(startDate) || !isDateKey(endDate) || startDate > endDate) {
+            throw Object.assign(new Error('startDate/endDate в формате YYYY-MM-DD, startDate <= endDate'), { status: 400 });
+        }
+        const parts = [];
+        for (const seg of history.segments(startDate, endDate)) {
+            parts.push({ seg, res: await query({ group: seg.group, startDate: seg.start, endDate: seg.end, source, versions }) });
+        }
+        const days = {};
+        const dayGroups = {};
+        parts.forEach(({ seg, res }) => {
+            Object.keys(res.days).forEach((date) => { days[date] = res.days[date]; dayGroups[date] = seg.group; });
+        });
+        const last = parts[parts.length - 1];
+        return {
+            success: true, group: history.groupForDate(endDate), groups: [...new Set(parts.map((p) => p.seg.group))],
+            startDate, endDate, timezone: KYIV_TZ, days, dayGroups, fetchState: last ? last.res.fetchState : null,
+        };
+    }
+
+    return { maybeRefresh, refreshSource, store, query, queryHistory, history };
 }
 
 /** Регистрирует GET /api/schedules и GET /api/schedules/refresh-status */
 function registerScheduleRoutes(app, service) {
     app.get('/api/schedules', async (req, res) => {
         try {
-            const data = await service.query({
-                group: String(req.query.group || process.env.SCHEDULE_DEFAULT_GROUP || '58.1'),
+            const opts = {
                 startDate: req.query.startDate,
                 endDate: req.query.endDate,
                 source: req.query.source === 'yasno' || req.query.source === 'dtek' ? req.query.source : null,
                 versions: req.query.versions === '1' || req.query.versions === 'true',
-            });
+            };
+            // group в запросе - как раньше (одна очередь на весь период). Без group - по истории очередей:
+            // старые дни по прежней очереди, с даты смены по новой (SCHEDULE_DEFAULT_GROUP принудительно фиксирует одну).
+            const fixed = req.query.group || process.env.SCHEDULE_DEFAULT_GROUP;
+            const data = fixed
+                ? await service.query({ group: String(fixed), ...opts })
+                : await service.queryHistory(opts);
             res.json(data);
         } catch (e) {
             res.status(e.status || 500).json({ success: false, error: e.message });

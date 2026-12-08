@@ -143,8 +143,8 @@ test('GET /api/schedules через express: формат, валидация', 
         assert.equal(j.days['2026-10-09'].yasno.versions, undefined);
         const only = await (await fetch(`${base}/api/schedules?group=58.1&startDate=2026-10-09&endDate=2026-10-09&source=dtek`)).json();
         assert.deepEqual(Object.keys(only.days['2026-10-09']), ['dtek']);
-        const def = await (await fetch(`${base}/api/schedules`)).json();          // group по умолчанию 58.1, последние 7 дней + завтра
-        assert.equal(def.group, '58.1'); assert.equal(def.startDate, '2026-10-03'); assert.equal(def.endDate, '2026-10-10');
+        const def = await (await fetch(`${base}/api/schedules`)).json();          // без group - по истории очередей (на 10.10.2026 это 49.1), последние 7 дней + завтра
+        assert.equal(def.group, '49.1'); assert.equal(def.startDate, '2026-10-03'); assert.equal(def.endDate, '2026-10-10');
         const bad = await fetch(`${base}/api/schedules?group=abc`);
         assert.equal(bad.status, 400);
         const bad2 = await fetch(`${base}/api/schedules?group=58.1&startDate=2026-10-10&endDate=2026-10-01`);

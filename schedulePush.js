@@ -134,7 +134,8 @@ function createSchedulePushService({
     scheduleService,
     stateRepo,
     sendPush,                                   // async ({ group, date, hash }) => { sent, failed, skipped }
-    group = process.env.SCHEDULE_PUSH_GROUP || process.env.SCHEDULE_DEFAULT_GROUP || '58.1',
+    // фиксированная очередь (тесты / env); иначе очередь берется по дню из истории очередей (queueHistory.js)
+    group: fixedGroup = process.env.SCHEDULE_PUSH_GROUP || process.env.SCHEDULE_DEFAULT_GROUP || null,
     debounceMinutes = parseInt(process.env.SCHEDULE_PUSH_DEBOUNCE_MINUTES || '5', 10),
     now = () => new Date(),
     log = console,
@@ -144,7 +145,15 @@ function createSchedulePushService({
     async function check() {
         const today = kyivDateKey(now());
         const tomorrow = addDays(today, 1);
-        const q = await scheduleService.query({ group, startDate: today, endDate: tomorrow });
+        let q;
+        let group;   // очередь «на сегодня»: по ней ключ состояния пуша и поле group в FCM
+        if (fixedGroup) {
+            group = fixedGroup;
+            q = await scheduleService.query({ group, startDate: today, endDate: tomorrow });
+        } else {
+            q = await scheduleService.queryHistory({ startDate: today, endDate: tomorrow });
+            group = scheduleService.history.groupForDate(today);
+        }
         const eff = effectiveDays(q.days, [today, tomorrow]);
         const hash = effectiveHash(eff);
         const key = `schedule:${group}`;
