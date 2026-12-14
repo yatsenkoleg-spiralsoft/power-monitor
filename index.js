@@ -12,6 +12,7 @@ const notify = require('./notify');
 const svitlobot = require('./svitlobot');
 const schedules = require('./schedules');
 const { createMysqlScheduleRepo } = require('./scheduleRepo');
+const todos = require('./todos');
 
 // История графиков отключений (YASNO + ДТЭК) — таблица outage_schedules (migrations/004_outage_schedules.sql)
 const SCHEDULES_ENABLED = process.env.SCHEDULES_ENABLED !== '0';
@@ -750,6 +751,14 @@ app.post('/api/control', async (req, res) => {
  */
 schedules.registerScheduleRoutes(app, scheduleService);
 
+/**
+ * /api/todos — общий семейный список дел / покупок (тудушка) Android-приложения.
+ * GET /api/todos — активные + архив (без скрытых) и activeCount; POST /api/todos {text};
+ * PATCH /api/todos/:id {text?, status?: active|archived|hidden}; DELETE /api/todos/:id — активный → архив, архивный → скрыт.
+ * Ничего физически не удаляется. Подробности — todos.js.
+ */
+todos.registerTodoRoutes(app, todos.createTodoService({ repo: todos.createMysqlTodoRepo(db.getPool) }));
+
 app.get('/api/current', async (req, res) => {
     try {
         const rows = await db.getCurrentStatus();
@@ -1142,6 +1151,7 @@ app.get('/', (req, res) => {
             hourly: 'GET /api/hourly - Почасовые данные за период',
             minute: 'GET /api/minute - Поминутные данные за период',
             schedules: 'GET /api/schedules?[group=]&startDate&endDate - История графиков отключений (YASNO/ДТЭК); без group - по истории очередей',
+            todos: 'GET/POST /api/todos, PATCH/DELETE /api/todos/:id - Общий семейный список дел/покупок (архив, скрытие вместо удаления)',
             health: 'GET /health - Проверка состояния сервиса'
         }
     });
