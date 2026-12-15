@@ -178,6 +178,38 @@ async function sendAlertPush(payload) {
     return { sent: response.successCount, failed: response.failureCount, skipped: false };
 }
 
+/**
+ * Общий список дел/покупок (todos.js): data-пуш {type:'todo_update', event, id, text, title, activeCount}.
+ * tokens — уже отфильтрованные получатели (без автора изменения и без выключивших «Уведомления списка»).
+ */
+async function sendTodoUpdatePush(tokens, data) {
+    if (!initFirebase()) {
+        return { sent: 0, failed: 0, skipped: 'firebase not initialized' };
+    }
+    if (!tokens || !tokens.length) {
+        return { sent: 0, failed: 0, skipped: 'no tokens' };
+    }
+    const payload = { timestamp: new Date().toISOString() };
+    for (const [k, v] of Object.entries(data || {})) {
+        if (v != null) payload[k] = String(v);
+    }
+    const message = {
+        data: payload,
+        android: {
+            priority: 'high',
+            ttl: 6 * 3600 * 1000,
+        },
+        tokens,
+    };
+    const response = await admin.messaging().sendEachForMulticast(message);
+    const errors = [];
+    response.responses.forEach((item) => {
+        if (!item.success) errors.push((item.error && item.error.code) || (item.error && item.error.message));
+    });
+    await cleanupInvalidTokens(response, tokens);
+    return { sent: response.successCount, failed: response.failureCount, errors, skipped: false };
+}
+
 /** @deprecated use sendPowerStatusPush with notifyGridChange: true */
 async function sendGridChangeNotification(payload) {
     return sendPowerStatusPush({ ...payload, notifyGridChange: true });
@@ -188,4 +220,5 @@ module.exports = {
     sendScheduleUpdatePush,
     sendAlertPush,
     sendGridChangeNotification,
+    sendTodoUpdatePush,
 };

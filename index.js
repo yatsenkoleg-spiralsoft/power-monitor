@@ -757,7 +757,12 @@ schedules.registerScheduleRoutes(app, scheduleService);
  * PATCH /api/todos/:id {text?, status?: active|archived|hidden}; DELETE /api/todos/:id — активный → архив, архивный → скрыт.
  * Ничего физически не удаляется. Подробности — todos.js.
  */
-todos.registerTodoRoutes(app, todos.createTodoService({ repo: todos.createMysqlTodoRepo(db.getPool) }));
+const todoNotifyStore = todos.createMysqlTodoNotifyStore(db.getPool);
+todos.registerTodoRoutes(app, todos.createTodoService({
+    repo: todos.createMysqlTodoRepo(db.getPool),
+    notifyStore: todoNotifyStore,
+    sendPush: (tokens, data) => fcm.sendTodoUpdatePush(tokens, data),
+}));
 
 app.get('/api/current', async (req, res) => {
     try {
@@ -793,6 +798,10 @@ app.post('/api/fcm/register', async (req, res) => {
             return res.status(400).json({ success: false, error: 'token required' });
         }
         await db.upsertFcmToken(token.trim(), req.body.platform || 'android');
+        // «Уведомления списка» (общий список дел/покупок): флаг устройства для фильтрации пушей todo_update.
+        if (typeof req.body.todoNotify === 'boolean') {
+            await todoNotifyStore.setPref(token.trim(), req.body.todoNotify);
+        }
         res.json({ success: true });
     } catch (error) {
         console.error('Ошибка регистрации FCM token:', error);
