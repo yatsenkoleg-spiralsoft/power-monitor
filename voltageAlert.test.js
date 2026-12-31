@@ -130,11 +130,11 @@ assert.strictEqual(classifyReading({ isOnline: true, voltageV: undefined }, CFG)
     assert.strictEqual(r.next.minV, 170);
     assert.strictEqual(r.next.maxV, 190);
     r = computeVoltageTransition({ ...r.next, messageId: 7 }, online(200), 3 * M, CFG);
-    // 200 is normal — recovering; message still only shows current reading
+    // 200 is normal — recovering; no warning emoji while in range
     assert.strictEqual(r.next.phase, 'recovering');
     assert.strictEqual(r.next.minV, 170);
     assert.strictEqual(r.next.maxV, 190);
-    assert.strictEqual(r.next.lastText, '⚠️ 200 В');
+    assert.strictEqual(r.next.lastText, '200 В');
     assert.deepStrictEqual(types(r.actions), ['edit']);
 }
 
@@ -231,26 +231,33 @@ assert.strictEqual(classifyReading({ isOnline: true, voltageV: undefined }, CFG)
     assert.deepStrictEqual(types(r.actions), []);
 }
 
-// --- buildMessageText / config ---
+// --- buildMessageText: ⚠️ only when outside thresholds ---
 {
-    assert.strictEqual(buildMessageText({
-        phase: 'active',
-        kind: 'low',
-        lastV: 187,
-        minV: 185,
-        maxV: 190,
-    }), '⚠️ 187 В');
+    assert.strictEqual(buildMessageText({ lastV: 187 }, CFG), '⚠️ 187 В');
+    assert.strictEqual(buildMessageText({ lastV: 230 }, CFG), '230 В');
+    assert.strictEqual(buildMessageText({ lastV: 256.5 }, CFG), '⚠️ 256.5 В');
+    assert.strictEqual(buildMessageText({ lastV: 184.7 }, CFG), '⚠️ 184.7 В');
+    // live-like thresholds 175/255
+    const live = { low: 175, high: 255 };
+    assert.strictEqual(buildMessageText({ lastV: 180 }, live), '180 В');
+    assert.strictEqual(buildMessageText({ lastV: 170 }, live), '⚠️ 170 В');
+    assert.strictEqual(buildMessageText({ lastV: 260 }, live), '⚠️ 260 В');
+    assert.strictEqual(buildMessageText({ lastV: 230 }, live), '230 В');
+}
 
-    assert.strictEqual(buildMessageText({
-        phase: 'recovering',
-        kind: 'high',
-        lastV: 230,
-        minV: 251,
-        maxV: 260,
-        normalSinceMs: Date.parse('2026-03-15T12:08:00+02:00'),
-    }), '⚠️ 230 В');
-
-    assert.strictEqual(buildMessageText({ lastV: 256.5 }), '⚠️ 256.5 В');
+// --- recovering → normal text without emoji; abnormal again restores ⚠️ ---
+{
+    let r = computeVoltageTransition(null, online(180), 0, CFG);
+    r = computeVoltageTransition(r.next, online(180), M, CFG);
+    let st = { ...r.next, messageId: 21, lastText: r.actions[0].text };
+    assert.strictEqual(st.lastText, '⚠️ 180 В');
+    r = computeVoltageTransition(st, online(220), 2 * M, CFG);
+    assert.strictEqual(r.next.phase, 'recovering');
+    assert.strictEqual(r.next.lastText, '220 В');
+    assert.deepStrictEqual(types(r.actions), ['edit']);
+    r = computeVoltageTransition({ ...r.next, messageId: 21 }, online(180), 3 * M, CFG);
+    assert.strictEqual(r.next.phase, 'active');
+    assert.strictEqual(r.next.lastText, '⚠️ 180 В');
 }
 
 {

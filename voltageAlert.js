@@ -7,8 +7,9 @@
  * считаются отключением или отсутствием данных — НЕ низким напряжением, алерт не шлётся.
  * Нужны CONFIRM_POLLS (2) подряд аномальных опросов.
  *
- * Эпизод: одно silent sendMessage; дальше editMessageText на каждом опросе (текст всегда
- * «⚠️ <V> В»; skip если значение не изменилось; «message is not modified» глотаем).
+ * Эпизод: одно silent sendMessage; дальше editMessageText на каждом опросе.
+ * Текст: «⚠️ <V> В» если lastV вне [VOLTAGE_LOW, VOLTAGE_HIGH], иначе «<V> В» (фаза recovering).
+ * Skip edit если текст не изменился; «message is not modified» глотаем.
  * Повторная аномалия в том же эпизоде продолжает его. Непрерывная норма > RECOVERY_MIN мин → deleteMessage.
  *
  * Отключение во время эпизода не считает ни нормой, ни аномалией: сообщение оставляем,
@@ -70,11 +71,17 @@ function formatVolts(v) {
 }
 
 /**
- * Текст Telegram-сообщения эпизода: только эмодзи и текущее напряжение.
+ * Текст Telegram-сообщения эпизода: текущее напряжение; ⚠️ только если вне порогов.
  * @param {object} st
+ * @param {{ low?: number, high?: number }} cfg
  */
-function buildMessageText(st) {
-    return `⚠️ ${formatVolts(st.lastV)} В`;
+function buildMessageText(st, cfg = {}) {
+    const low = cfg.low != null ? Number(cfg.low) : 195;
+    const high = cfg.high != null ? Number(cfg.high) : 250;
+    const n = Number(st.lastV);
+    const abnormal = Number.isFinite(n) && (n < low || n > high);
+    const body = `${formatVolts(st.lastV)} В`;
+    return abnormal ? `⚠️ ${body}` : body;
 }
 
 function blankState() {
@@ -152,7 +159,7 @@ function computeVoltageTransition(prev, reading, now = Date.now(), cfg = readCon
         st.phase = 'active';
         st.normalSinceMs = null;
         st.abnormalStreak = CONFIRM_POLLS;
-        const text = buildMessageText(st);
+        const text = buildMessageText(st, cfg);
         st.lastText = text;
         if (st.messageId == null) {
             actions.push({ type: 'send', text });
@@ -162,7 +169,7 @@ function computeVoltageTransition(prev, reading, now = Date.now(), cfg = readCon
     };
 
     const editIfChanged = () => {
-        const text = buildMessageText(st);
+        const text = buildMessageText(st, cfg);
         if (st.messageId != null && text !== st.lastText) {
             actions.push({ type: 'edit', messageId: st.messageId, text });
             st.lastText = text;
@@ -201,7 +208,7 @@ function computeVoltageTransition(prev, reading, now = Date.now(), cfg = readCon
     if (st.phase === 'active' || st.phase === 'recovering') {
         // Повторная отправка, если предыдущий инстанс успел записать phase, но не message_id
         if (st.messageId == null && (st.phase === 'active' || st.phase === 'recovering')) {
-            const text = buildMessageText(st);
+            const text = buildMessageText(st, cfg);
             st.lastText = text;
             actions.push({ type: 'send', text });
         }
