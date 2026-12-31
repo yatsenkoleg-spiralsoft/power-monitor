@@ -36,12 +36,37 @@ const alertPushService = alertPush.createAlertPushService({
     sendPush: (p) => fcm.sendAlertPush(p),
 });
 
+// Telegram-алерт по напряжению на «ввод» (SOCKET1 / obogrevatel). Без TELEGRAM_* — no-op.
+const voltageAlert = require('./voltageAlert');
+const voltageAlertCfg = voltageAlert.readConfig();
+const voltageAlertTelegram = voltageAlertCfg.enabled
+    ? voltageAlert.createTelegramClient({ token: voltageAlertCfg.token, chatId: voltageAlertCfg.chatId })
+    : null;
+const voltageAlertService = voltageAlert.createVoltageAlertService({
+    stateRepo: voltageAlert.createMysqlVoltageAlertStateRepo(db.getPool),
+    telegram: voltageAlertTelegram || {
+        async sendMessage() { return null; },
+        async editMessageText() { return false; },
+        async deleteMessage() { return false; },
+    },
+    config: voltageAlertCfg,
+});
+
 async function checkAlertPush() {
     if (!ALERT_PUSH_ENABLED) return { skipped: 'disabled' };
     try {
         return await alertPushService.check();
     } catch (e) {
         console.error('Ошибка alert push:', e.message);
+        return { error: e.message };
+    }
+}
+
+async function checkVoltageAlert(socketResult) {
+    try {
+        return await voltageAlertService.check(socketResult || { isOnline: false, voltageV: null, error: 'no_reading' });
+    } catch (e) {
+        console.error('Ошибка voltage alert:', e.message);
         return { error: e.message };
     }
 }
@@ -525,6 +550,10 @@ app.post('/monitor', async (req, res) => {
             kitchenLight
         );
 
+        // Напряжение на «ввод» (та же физическая розетка, что Обогреватель): Telegram-алерт.
+        const voltageSource = results.find((r) => r.deviceId === SOCKET1_DEVICE_ID || r.deviceId === HEATER_DEVICE_ID);
+        const voltageAlertResult = await checkVoltageAlert(voltageSource);
+
         // Графики отключений: реально опрашиваются не чаще раза в 15 мин (SCHEDULE_REFRESH_MINUTES).
         // Ждём ДО ответа: после ответа Cloud Run урезает CPU, и фоновая работа может не выполниться.
         const [schedulesResult, alertsResult] = await Promise.all([refreshSchedulesWithinBudget(), checkAlertPush()]);
@@ -535,6 +564,7 @@ app.post('/monitor', async (req, res) => {
             dbWrites,
             schedules: schedulesResult,
             alerts: alertsResult,
+            voltageAlert: voltageAlertResult,
             timestamp: new Date().toISOString(),
             devicesChecked: results.length,
             online: onlineCount,
