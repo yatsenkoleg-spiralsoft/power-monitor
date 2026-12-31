@@ -1,6 +1,6 @@
 /**
- * Telegram-алерт по напряжению на розетке «ввод» (физически SOCKET1 / bf3c70a960958bcf11ruml,
- * в БД — obogrevatel / «Обогреватель»). Вызывается из POST /monitor после опроса Tuya.
+ * Telegram-алерт по напряжению на основном вводе (SOCKET2 / bfcbd371e1af7827f9sj79,
+ * «Розетка 2»). Вызывается из POST /monitor после опроса Tuya.
  *
  * Порог «аномалия»: voltage < VOLTAGE_LOW или > VOLTAGE_HIGH (env, по умолчанию 195 / 250).
  * Ложное срабатывание: 0 / null / offlineфлайн / ошибка Tuya / voltage < OUTAGE_BELOW_V (50 В)
