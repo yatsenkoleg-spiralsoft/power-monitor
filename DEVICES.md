@@ -8,21 +8,21 @@ This document describes all monitored Tuya devices, their API endpoints, data ma
 
 ### Power Monitoring Sockets
 
-#### Socket 1 (Розетка 1) - Heater Input / «ввод»
+#### Socket 1 (Розетка 1) - Heater Input
 - **Device ID**: `bf3c70a960958bcf11ruml`
 - **Storage ID**: `obogrevatel` (since 2025-01-27 19:24 Kyiv)
 - **API Endpoint**: `/v1.0/devices/{id}/status`
 - **Grid Witness**: Yes (input socket)
 - **SvitloBot Witness**: Yes
 - **Controllable**: Yes (as "Обогреватель")
-- **Voltage Telegram alert**: Yes — source for `voltageAlert.js` (same physical socket as «ввод» / «Обогреватель»). Uses `cur_voltage` ÷10 already applied in `tuya.parseStatusMap`. Thresholds `VOLTAGE_LOW`/`VOLTAGE_HIGH`; outage/missing data (`offline`, `null`/`0` V, Tuya error, or `< 50` V) never triggers a low-voltage alert. State table: `voltage_alert_state` (`migrations/011_voltage_alert_state.sql`).
 
-#### Socket 2 (Розетка 2) - Kitchen Socket
+#### Socket 2 (Розетка 2) - Kitchen Socket / основной ввод
 - **Device ID**: `bfcbd371e1af7827f9sj79`
 - **API Endpoint**: `/v1.0/devices/{id}/status`
 - **Grid Witness**: Yes (primary)
 - **SvitloBot Witness**: Yes
 - **Controllable**: Yes
+- **Voltage Telegram alert**: Yes — source for `voltageAlert.js` (основной ввод). Uses `cur_voltage` ÷10 already applied in `tuya.parseStatusMap`. Thresholds `VOLTAGE_LOW`/`VOLTAGE_HIGH`; outage/missing data (`offline`, `null`/`0` V, Tuya error, or `< 50` V) never triggers a low-voltage alert. State table: `voltage_alert_state` (`migrations/011_voltage_alert_state.sql`).
 - **Data Points**:
   - `switch_1`: Boolean (on/off state)
   - `cur_voltage`: Integer, scale=1 (divide by 10 to get Volts)
@@ -230,9 +230,9 @@ node test/newDevicesIntegration.test.js
 node svitlobot.test.js  # Verify no regressions
 ```
 
-## Voltage Telegram Alert («ввод»)
+## Voltage Telegram Alert (основной ввод / SOCKET2)
 
-Implemented in `voltageAlert.js`, hooked from `POST /monitor` after Tuya polling.
+Implemented in `voltageAlert.js`, hooked from `POST /monitor` after Tuya polling. Source device: Socket 2 (`bfcbd371e1af7827f9sj79`).
 
 | Env | Default | Meaning |
 |-----|---------|---------|

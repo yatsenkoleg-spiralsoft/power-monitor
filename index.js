@@ -36,7 +36,7 @@ const alertPushService = alertPush.createAlertPushService({
     sendPush: (p) => fcm.sendAlertPush(p),
 });
 
-// Telegram-алерт по напряжению на «ввод» (SOCKET1 / obogrevatel). Без TELEGRAM_* — no-op.
+// Telegram-алерт по напряжению на основном вводе (SOCKET2 / bfcbd371e1af7827f9sj79). Без TELEGRAM_* — no-op.
 const voltageAlert = require('./voltageAlert');
 const voltageAlertCfg = voltageAlert.readConfig();
 const voltageAlertTelegram = voltageAlertCfg.enabled
@@ -550,8 +550,8 @@ app.post('/monitor', async (req, res) => {
             kitchenLight
         );
 
-        // Напряжение на «ввод» (та же физическая розетка, что Обогреватель): Telegram-алерт.
-        const voltageSource = results.find((r) => r.deviceId === SOCKET1_DEVICE_ID || r.deviceId === HEATER_DEVICE_ID);
+        // Напряжение на основном вводе (Розетка 2 / SOCKET2): Telegram-алерт.
+        const voltageSource = results.find((r) => r.deviceId === SOCKET2_DEVICE_ID);
         const voltageAlertResult = await checkVoltageAlert(voltageSource);
 
         // Графики отключений: реально опрашиваются не чаще раза в 15 мин (SCHEDULE_REFRESH_MINUTES).

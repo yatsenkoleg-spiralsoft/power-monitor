@@ -39,7 +39,7 @@
 **Marstek (опциональные):**
 - `MARSTEK_POLL_INTERVAL_MS` - Интервал опроса Marstek cloud в миллисекундах (по умолчанию: 300000 = 5 минут)
 
-**Telegram voltage alert (опциональные):** алерт по напряжению на «ввод» (`bf3c70a960958bcf11ruml` / `obogrevatel`). Без токена или chat id фича выключена.
+**Telegram voltage alert (опциональные):** алерт по напряжению на основном вводе (`bfcbd371e1af7827f9sj79` / SOCKET2). Без токена или chat id фича выключена.
 - `TELEGRAM_BOT_TOKEN` - токен Bot API (никогда не логируется)
 - `TELEGRAM_VOLTAGE_CHAT_ID` - канал `@username` или numeric id `-100…`
 - `VOLTAGE_LOW` - порог низкого напряжения, В (по умолчанию: `195`)
