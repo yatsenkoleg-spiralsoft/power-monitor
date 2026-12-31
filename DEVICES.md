@@ -8,13 +8,14 @@ This document describes all monitored Tuya devices, their API endpoints, data ma
 
 ### Power Monitoring Sockets
 
-#### Socket 1 (Розетка 1) - Heater Input
+#### Socket 1 (Розетка 1) - Heater Input / «ввод»
 - **Device ID**: `bf3c70a960958bcf11ruml`
 - **Storage ID**: `obogrevatel` (since 2025-01-27 19:24 Kyiv)
 - **API Endpoint**: `/v1.0/devices/{id}/status`
 - **Grid Witness**: Yes (input socket)
 - **SvitloBot Witness**: Yes
 - **Controllable**: Yes (as "Обогреватель")
+- **Voltage Telegram alert**: Yes — source for `voltageAlert.js` (same physical socket as «ввод» / «Обогреватель»). Uses `cur_voltage` ÷10 already applied in `tuya.parseStatusMap`. Thresholds `VOLTAGE_LOW`/`VOLTAGE_HIGH`; outage/missing data (`offline`, `null`/`0` V, Tuya error, or `< 50` V) never triggers a low-voltage alert. State table: `voltage_alert_state` (`migrations/011_voltage_alert_state.sql`).
 
 #### Socket 2 (Розетка 2) - Kitchen Socket
 - **Device ID**: `bfcbd371e1af7827f9sj79`
@@ -229,9 +230,29 @@ node test/newDevicesIntegration.test.js
 node svitlobot.test.js  # Verify no regressions
 ```
 
+## Voltage Telegram Alert («ввод»)
+
+Implemented in `voltageAlert.js`, hooked from `POST /monitor` after Tuya polling.
+
+| Env | Default | Meaning |
+|-----|---------|---------|
+| `TELEGRAM_BOT_TOKEN` | — | Bot API token; feature off if missing |
+| `TELEGRAM_VOLTAGE_CHAT_ID` | — | Channel `@name` or `-100…`; feature off if missing |
+| `VOLTAGE_LOW` | `195` | Alert when voltage &lt; this (and ≥ 50 V) |
+| `VOLTAGE_HIGH` | `250` | Alert when voltage &gt; this |
+| `VOLTAGE_ALERT_COOLDOWN_MIN` | `10` | After `deleteMessage`, suppress new sends |
+| `VOLTAGE_ALERT_RECOVERY_MIN` | `5` | Continuous normal before deleting the episode message |
+
+**Outage during an episode:** does not count as normal or abnormal; the Telegram message is kept and the recovery timer resets. A long outage simply waits until valid readings resume.
+
+**Multi-instance:** optimistic MySQL updates on `voltage_alert_state` so only one Cloud Run instance sends the initial message.
+
 ## Migration Notes
 
-### No Database Migration Required
+### Voltage alert state (011)
+Run `migrations/011_voltage_alert_state.sql` manually if desired; runtime also `CREATE TABLE IF NOT EXISTS`.
+
+### No Database Migration Required (device telemetry)
 New devices use existing schema columns. No ALTER TABLE statements needed.
 
 ### Environment Variables
