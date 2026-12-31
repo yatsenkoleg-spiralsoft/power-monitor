@@ -65,8 +65,7 @@ assert.strictEqual(classifyReading({ isOnline: true, voltageV: undefined }, CFG)
     assert.strictEqual(p.minV, 185);
     assert.strictEqual(p.maxV, 187);
     assert.deepStrictEqual(types(r.actions), ['send']);
-    assert.ok(r.actions[0].text.includes('Низкое напряжение'));
-    assert.ok(r.actions[0].text.includes('185'));
+    assert.strictEqual(r.actions[0].text, '⚠️ 185 В');
 }
 
 // --- sustained high ---
@@ -76,7 +75,7 @@ assert.strictEqual(classifyReading({ isOnline: true, voltageV: undefined }, CFG)
     assert.strictEqual(r.next.phase, 'active');
     assert.strictEqual(r.next.kind, 'high');
     assert.deepStrictEqual(types(r.actions), ['send']);
-    assert.ok(r.actions[0].text.includes('Высокое напряжение'));
+    assert.strictEqual(r.actions[0].text, '⚠️ 260 В');
 }
 
 // --- outage / zero never alerts (even twice) ---
@@ -100,24 +99,26 @@ assert.strictEqual(classifyReading({ isOnline: true, voltageV: undefined }, CFG)
     assert.deepStrictEqual(types(r.actions), []);
 }
 
-// --- active episode: edit on change, skip unchanged text ---
+// --- active episode: edit only when voltage value changes ---
 {
     let r = computeVoltageTransition(null, online(180), 0, CFG);
     r = computeVoltageTransition(r.next, online(180), M, CFG);
     assert.deepStrictEqual(types(r.actions), ['send']);
+    assert.strictEqual(r.actions[0].text, '⚠️ 180 В');
     // simulate persisted message_id after send
     let st = { ...r.next, messageId: 42, lastText: r.actions[0].text };
 
+    // same voltage, later poll → skip edit
     r = computeVoltageTransition(st, online(180), 2 * M, CFG);
-    // lastV/time change → text changes (Обновлено)
-    assert.ok(types(r.actions).includes('edit') || types(r.actions).length === 0);
+    assert.deepStrictEqual(types(r.actions), []);
+    assert.strictEqual(r.next.lastText, '⚠️ 180 В');
     st = { ...r.next, messageId: 42 };
 
-    // same ms + same voltage → lastText already set equal → no edit
-    const text = st.lastText;
-    r = computeVoltageTransition({ ...st, lastUpdateMs: st.lastUpdateMs }, online(180), st.lastUpdateMs, CFG);
-    assert.strictEqual(r.next.lastText, text);
-    assert.deepStrictEqual(types(r.actions).filter((t) => t === 'edit'), []);
+    // voltage changed → edit
+    r = computeVoltageTransition(st, online(170), 3 * M, CFG);
+    assert.deepStrictEqual(types(r.actions), ['edit']);
+    assert.strictEqual(r.actions[0].text, '⚠️ 170 В');
+    assert.strictEqual(r.next.lastText, '⚠️ 170 В');
 }
 
 // --- min/max during episode ---
@@ -129,11 +130,12 @@ assert.strictEqual(classifyReading({ isOnline: true, voltageV: undefined }, CFG)
     assert.strictEqual(r.next.minV, 170);
     assert.strictEqual(r.next.maxV, 190);
     r = computeVoltageTransition({ ...r.next, messageId: 7 }, online(200), 3 * M, CFG);
-    // 200 is normal — recovering
+    // 200 is normal — recovering; message still only shows current reading
     assert.strictEqual(r.next.phase, 'recovering');
     assert.strictEqual(r.next.minV, 170);
     assert.strictEqual(r.next.maxV, 190);
-    assert.ok(r.next.lastText.includes('В норме с'));
+    assert.strictEqual(r.next.lastText, '⚠️ 200 В');
+    assert.deepStrictEqual(types(r.actions), ['edit']);
 }
 
 // --- abnormal again during recovering → same episode ---
@@ -231,33 +233,24 @@ assert.strictEqual(classifyReading({ isOnline: true, voltageV: undefined }, CFG)
 
 // --- buildMessageText / config ---
 {
-    const text = buildMessageText({
+    assert.strictEqual(buildMessageText({
         phase: 'active',
         kind: 'low',
         lastV: 187,
         minV: 185,
         maxV: 190,
-        episodeStartMs: Date.parse('2026-03-15T12:00:00+02:00'),
-        lastUpdateMs: Date.parse('2026-03-15T12:05:00+02:00'),
-    });
-    assert.ok(text.includes('Низкое напряжение: 187 В'));
-    assert.ok(text.includes('Мин: 185 В, макс: 190 В'));
-    assert.ok(text.includes('Начало:'));
-    assert.ok(text.includes('Обновлено:'));
-    assert.ok(!text.includes('В норме'));
+    }), '⚠️ 187 В');
 
-    const recovering = buildMessageText({
+    assert.strictEqual(buildMessageText({
         phase: 'recovering',
         kind: 'high',
         lastV: 230,
         minV: 251,
         maxV: 260,
-        episodeStartMs: Date.parse('2026-03-15T12:00:00+02:00'),
-        lastUpdateMs: Date.parse('2026-03-15T12:10:00+02:00'),
         normalSinceMs: Date.parse('2026-03-15T12:08:00+02:00'),
-    });
-    assert.ok(recovering.includes('Высокое напряжение'));
-    assert.ok(recovering.includes('В норме с'));
+    }), '⚠️ 230 В');
+
+    assert.strictEqual(buildMessageText({ lastV: 256.5 }), '⚠️ 256.5 В');
 }
 
 {

@@ -7,9 +7,9 @@
  * считаются отключением или отсутствием данных — НЕ низким напряжением, алерт не шлётся.
  * Нужны CONFIRM_POLLS (2) подряд аномальных опросов.
  *
- * Эпизод: одно silent sendMessage; дальше editMessageText на каждом опросе (skip если текст
- * тот же; «message is not modified» глотаем). Возврат в норму → «в норме с HH:MM»; повторная
- * аномалия в том же эпизоде продолжает его. Непрерывная норма > RECOVERY_MIN мин → deleteMessage.
+ * Эпизод: одно silent sendMessage; дальше editMessageText на каждом опросе (текст всегда
+ * «⚠️ <V> В»; skip если значение не изменилось; «message is not modified» глотаем).
+ * Повторная аномалия в том же эпизоде продолжает его. Непрерывная норма > RECOVERY_MIN мин → deleteMessage.
  *
  * Отключение во время эпизода не считает ни нормой, ни аномалией: сообщение оставляем,
  * таймер восстановления сбрасывается (нужна непрерывная норма). Долгое отключение — ждём.
@@ -28,7 +28,6 @@ const STATE_KEY = 'voltage_vvod';
 const OUTAGE_BELOW_V = 50;
 const CONFIRM_POLLS = 2;
 const RECOVERY_MIN_DEFAULT = 5;
-const KYIV_TZ = 'Europe/Kiev';
 
 function readConfig(env = process.env) {
     const low = Number(env.VOLTAGE_LOW != null ? env.VOLTAGE_LOW : 195);
@@ -64,16 +63,6 @@ function classifyReading(reading, cfg) {
     return 'normal';
 }
 
-function formatKyivTime(ms) {
-    if (ms == null || !Number.isFinite(ms)) return '—';
-    return new Intl.DateTimeFormat('uk-UA', {
-        timeZone: KYIV_TZ,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-    }).format(new Date(ms));
-}
-
 function formatVolts(v) {
     if (v == null || Number.isNaN(Number(v))) return '—';
     const n = Number(v);
@@ -81,22 +70,11 @@ function formatVolts(v) {
 }
 
 /**
- * Текст Telegram-сообщения эпизода (русский).
+ * Текст Telegram-сообщения эпизода: только эмодзи и текущее напряжение.
  * @param {object} st
- * @param {{ recovering?: boolean }} opts
  */
-function buildMessageText(st, opts = {}) {
-    const kindLabel = st.kind === 'high' ? 'Высокое напряжение' : 'Низкое напряжение';
-    const lines = [
-        `⚠️ ${kindLabel}: ${formatVolts(st.lastV)} В`,
-        `Мин: ${formatVolts(st.minV)} В, макс: ${formatVolts(st.maxV)} В`,
-        `Начало: ${formatKyivTime(st.episodeStartMs)}`,
-    ];
-    if (opts.recovering || st.phase === 'recovering') {
-        lines.push(`В норме с ${formatKyivTime(st.normalSinceMs)}`);
-    }
-    lines.push(`Обновлено: ${formatKyivTime(st.lastUpdateMs)}`);
-    return lines.join('\n');
+function buildMessageText(st) {
+    return `⚠️ ${formatVolts(st.lastV)} В`;
 }
 
 function blankState() {
@@ -184,8 +162,7 @@ function computeVoltageTransition(prev, reading, now = Date.now(), cfg = readCon
     };
 
     const editIfChanged = () => {
-        const recovering = st.phase === 'recovering';
-        const text = buildMessageText(st, { recovering });
+        const text = buildMessageText(st);
         if (st.messageId != null && text !== st.lastText) {
             actions.push({ type: 'edit', messageId: st.messageId, text });
             st.lastText = text;
@@ -224,7 +201,7 @@ function computeVoltageTransition(prev, reading, now = Date.now(), cfg = readCon
     if (st.phase === 'active' || st.phase === 'recovering') {
         // Повторная отправка, если предыдущий инстанс успел записать phase, но не message_id
         if (st.messageId == null && (st.phase === 'active' || st.phase === 'recovering')) {
-            const text = buildMessageText(st, { recovering: st.phase === 'recovering' });
+            const text = buildMessageText(st);
             st.lastText = text;
             actions.push({ type: 'send', text });
         }
@@ -464,10 +441,8 @@ module.exports = {
     STATE_KEY,
     OUTAGE_BELOW_V,
     CONFIRM_POLLS,
-    KYIV_TZ,
     readConfig,
     classifyReading,
-    formatKyivTime,
     formatVolts,
     buildMessageText,
     blankState,
