@@ -300,13 +300,29 @@ test('Device sort order: new devices positioned correctly', () => {
     ];
     
     // Sort order from index.js:
-    // SOCKET2, SOCKET3, HEATER, ecoflow, marstek, KITCHEN_LIGHT, BOILER, PLANT_LIGHT, TH_SENSOR, TH_SENSOR2
+    // SOCKET2, SOCKET3, HEATER, ecoflow, marstek, marstek2, KITCHEN_LIGHT, BOILER, PLANT_LIGHT, TH_SENSOR, TH_SENSOR2
     const expectedOrder = [
         'bfcbd371e1af7827f9sj79', // SOCKET2
         'bfc46baade5494be88qqgb', // SOCKET3
         'bf2bf2252c37a041b0tbvs', // TH_SENSOR
         'bf829227fc480fdeabiwof', // TH_SENSOR2
     ];
+
+    const sortOrderWithMarstek = [
+        'ecoflow',
+        'marstek',
+        'marstek2',
+        'bf2a33ded6cd1955cbumtz',
+    ];
+    assert.deepEqual(
+        ['marstek2', 'ecoflow', 'bf2a33ded6cd1955cbumtz', 'marstek'].sort((a, b) => {
+            const ai = sortOrderWithMarstek.indexOf(a);
+            const bi = sortOrderWithMarstek.indexOf(b);
+            return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+        }),
+        ['ecoflow', 'marstek', 'marstek2', 'bf2a33ded6cd1955cbumtz'],
+        'marstek2 sorts immediately after marstek'
+    );
     
     assert.deepEqual(
         mockDevices.map(d => d.deviceId).sort((a, b) => {

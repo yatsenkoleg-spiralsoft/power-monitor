@@ -6,6 +6,14 @@ const axios = require('axios');
 process.env.MARSTEK_EMAIL = 'test@example.com';
 process.env.MARSTEK_PASSWORD = 'testpassword';
 process.env.MARSTEK_POLL_INTERVAL_MS = '300000';
+// Use real production defaults so devid selection tests match marstek.js
+delete process.env.MARSTEK_DEVID;
+delete process.env.MARSTEK2_DEVID;
+
+const MARSTEK_DEVID = '294401313950524550110136';
+const MARSTEK_SN = 'HVE362262006678';
+const MARSTEK2_DEVID = '235f05383854504750110136';
+const MARSTEK2_SN = 'HVE362264004348';
 
 // Track console output
 const consoleLogs = [];
@@ -30,81 +38,151 @@ function restoreConsole() {
     console.warn = originalWarn;
 }
 
-// Mock axios
-let axiosGetMock = null;
 const originalAxiosGet = axios.get;
 
 function mockAxiosGet(fn) {
-    axiosGetMock = fn;
     axios.get = fn;
 }
 
 function restoreAxios() {
     axios.get = originalAxiosGet;
-    axiosGetMock = null;
 }
 
-// Clear module cache to get fresh module state between tests
 function freshMarstekModule() {
     delete require.cache[require.resolve('../marstek.js')];
     return require('../marstek.js');
 }
 
-test('Marstek: successful device fetch', async () => {
+function vnse(overrides) {
+    return {
+        type: 'VNSE3-0',
+        sn: MARSTEK_SN,
+        devid: MARSTEK_DEVID,
+        soc: 85,
+        charge: 250,
+        discharge: 100,
+        load: 150,
+        pv: 500,
+        grid: 0,
+        report_time: 1731160000,
+        ...overrides,
+    };
+}
+
+function vnse2(overrides) {
+    return vnse({
+        sn: MARSTEK2_SN,
+        devid: MARSTEK2_DEVID,
+        soc: 40,
+        charge: 0,
+        discharge: 200,
+        load: 180,
+        pv: 50,
+        grid: 100,
+        ...overrides,
+    });
+}
+
+function okList(devices) {
+    return { data: { code: 1, msg: 'ok', data: devices } };
+}
+
+test('Marstek: successful device fetch (both units by devid)', async () => {
     captureConsole();
     const marstek = freshMarstekModule();
-    
+
     let callCount = 0;
-    mockAxiosGet(async (url, config) => {
+    mockAxiosGet(async (url) => {
         callCount++;
         if (url.includes('v2_get_device.php')) {
-            // Login request
-            return {
-                data: { code: '2', token: 'test-token-123', msg: 'ok' },
-            };
-        } else if (url.includes('getDeviceList')) {
-            // Status request
-            return {
-                data: {
-                    code: 1,
-                    msg: 'ok',
-                    data: [
-                        {
-                            type: 'VNSE3-0',
-                            sn: 'TEST123',
-                            devid: 'device-1',
-                            soc: 85,
-                            charge: 250,
-                            discharge: 100,
-                            load: 150,
-                            pv: 500,
-                            grid: 0,
-                            report_time: 1731160000,
-                        },
-                    ],
-                },
-            };
+            return { data: { code: '2', token: 'test-token-123', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            // New unit listed first — must still map by devid, not first VNSE3-0
+            return okList([vnse2(), vnse()]);
         }
         throw new Error('Unexpected URL');
     });
-    
+
     try {
         const result = await marstek.getMarstekDataForAllDevices();
-        
-        assert.equal(result.length, 1);
+
+        assert.equal(result.length, 2);
         assert.equal(result[0].deviceId, 'marstek');
-        assert.equal(result[0].deviceName, 'Marstek VENUS-E 3.0');
+        assert.equal(result[0].deviceName, 'Марстек');
+        assert.equal(result[0].deviceSn, MARSTEK_SN);
         assert.equal(result[0].soc, 85);
         assert.equal(result[0].charge, 250);
-        assert.equal(result[0].discharge, 100);
-        assert.equal(result[0].load, 150);
-        assert.equal(result[0].pv, 500);
-        assert.equal(result[0].grid, 0);
         assert.equal(result[0].error, null);
         assert.equal(result[0].fromGracePeriod, false);
-        
-        // Should have made login + status calls
+
+        assert.equal(result[1].deviceId, 'marstek2');
+        assert.equal(result[1].deviceName, 'Марстек 2');
+        assert.equal(result[1].deviceSn, MARSTEK2_SN);
+        assert.equal(result[1].soc, 40);
+        assert.equal(result[1].discharge, 200);
+        assert.equal(result[1].error, null);
+
         assert.equal(callCount, 2);
+    } finally {
+        restoreAxios();
+        restoreConsole();
+    }
+});
+
+test('Marstek: select by SN fallback when devid missing on cloud payload', async () => {
+    captureConsole();
+    const marstek = freshMarstekModule();
+
+    mockAxiosGet(async (url) => {
+        if (url.includes('v2_get_device.php')) {
+            return { data: { code: '2', token: 'tok', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            return okList([
+                vnse({ devid: 'wrong-devid', sn: MARSTEK_SN }),
+                vnse2({ devid: 'also-wrong', sn: MARSTEK2_SN }),
+            ]);
+        }
+        throw new Error('Unexpected URL');
+    });
+
+    try {
+        const result = await marstek.getMarstekDataForAllDevices();
+        assert.equal(result[0].deviceId, 'marstek');
+        assert.equal(result[0].soc, 85);
+        assert.equal(result[1].deviceId, 'marstek2');
+        assert.equal(result[1].soc, 40);
+    } finally {
+        restoreAxios();
+        restoreConsole();
+    }
+});
+
+test('Marstek: one device missing — other still returned', async () => {
+    captureConsole();
+    const marstek = freshMarstekModule();
+
+    mockAxiosGet(async (url) => {
+        if (url.includes('v2_get_device.php')) {
+            return { data: { code: '2', token: 'tok', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            // Only original unit present
+            return okList([vnse()]);
+        }
+        throw new Error('Unexpected URL');
+    });
+
+    try {
+        const result = await marstek.getMarstekDataForAllDevices();
+        assert.equal(result.length, 2);
+        assert.equal(result[0].deviceId, 'marstek');
+        assert.equal(result[0].soc, 85);
+        assert.equal(result[0].error, null);
+        assert.equal(result[1].deviceId, 'marstek2');
+        assert.equal(result[1].soc, null);
+        assert.ok(result[1].error && result[1].error.includes('marstek2'));
     } finally {
         restoreAxios();
         restoreConsole();
@@ -114,205 +192,175 @@ test('Marstek: successful device fetch', async () => {
 test('Marstek: token expiration triggers re-login and retry', async () => {
     captureConsole();
     const marstek = freshMarstekModule();
-    
+
     let callCount = 0;
     let loginCount = 0;
-    mockAxiosGet(async (url, config) => {
+    mockAxiosGet(async (url) => {
         callCount++;
         if (url.includes('v2_get_device.php')) {
-            // Login request
             loginCount++;
-            return {
-                data: { code: '2', token: `test-token-${loginCount}`, msg: 'ok' },
-            };
-        } else if (url.includes('getDeviceList')) {
-            // First status request returns expired token error
+            return { data: { code: '2', token: `test-token-${loginCount}`, msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
             if (callCount === 2) {
-                return {
-                    data: { code: 8, msg: 'no access', data: [] },
-                };
+                return { data: { code: 8, msg: 'no access', data: [] } };
             }
-            // Second status request succeeds
-            return {
-                data: {
-                    code: 1,
-                    msg: 'ok',
-                    data: [
-                        { type: 'VNSE3-0', sn: 'TEST123', soc: 75, charge: 200, discharge: 50, load: 100, pv: 300, grid: 0, report_time: 1731160000 },
-                    ],
-                },
-            };
+            return okList([vnse({ soc: 75 }), vnse2({ soc: 33 })]);
         }
         throw new Error('Unexpected URL');
     });
-    
+
     try {
         const result = await marstek.getMarstekDataForAllDevices();
-        
-        assert.equal(result.length, 1);
+
+        assert.equal(result.length, 2);
         assert.equal(result[0].soc, 75);
+        assert.equal(result[1].soc, 33);
         assert.equal(result[0].fromGracePeriod, false);
-        
-        // Should have made: login + status (expired) + re-login + status (success)
         assert.equal(loginCount, 2);
         assert.equal(callCount, 4);
-        
-        // Check for re-login message in logs
-        const hasReloginLog = consoleLogs.some(log => log.includes('token expired'));
-        assert.equal(hasReloginLog, true);
+        assert.equal(consoleLogs.some((log) => log.includes('token expired')), true);
     } finally {
         restoreAxios();
         restoreConsole();
     }
 });
 
-test('Marstek: missing device triggers re-login and retry', async () => {
+test('Marstek: missing all devices triggers re-login and retry', async () => {
     captureConsole();
     const marstek = freshMarstekModule();
-    
+
     let callCount = 0;
     let loginCount = 0;
-    mockAxiosGet(async (url, config) => {
+    mockAxiosGet(async (url) => {
         callCount++;
         if (url.includes('v2_get_device.php')) {
             loginCount++;
-            return {
-                data: { code: '2', token: `test-token-${loginCount}`, msg: 'ok' },
-            };
-        } else if (url.includes('getDeviceList')) {
-            // First status request returns empty device list
+            return { data: { code: '2', token: `test-token-${loginCount}`, msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
             if (callCount === 2) {
-                return {
-                    data: { code: 1, msg: 'ok', data: [] },
-                };
+                return okList([]);
             }
-            // Second status request (after retry) succeeds
-            return {
-                data: {
-                    code: 1,
-                    msg: 'ok',
-                    data: [
-                        { type: 'VNSE3-0', sn: 'TEST123', soc: 80, charge: 220, discharge: 60, load: 120, pv: 350, grid: 0, report_time: 1731160000 },
-                    ],
-                },
-            };
+            return okList([vnse({ soc: 80 })]);
         }
         throw new Error('Unexpected URL');
     });
-    
+
     try {
         const result = await marstek.getMarstekDataForAllDevices();
-        
-        assert.equal(result.length, 1);
+
+        assert.equal(result.length, 2);
         assert.equal(result[0].soc, 80);
         assert.equal(result[0].fromGracePeriod, false);
-        
-        // Should have made: login + status (empty) + re-login + status (success)
+        assert.equal(result[1].error !== null, true);
         assert.equal(loginCount, 2);
         assert.equal(callCount, 4);
-        
-        // Check for warning about device not found
-        const hasWarning = consoleWarns.some(log => log.includes('device not found'));
-        assert.equal(hasWarning, true);
+        assert.equal(consoleWarns.some((log) => log.includes('not found')), true);
     } finally {
         restoreAxios();
         restoreConsole();
     }
 });
 
-test('Marstek: transient failure serves from grace period', async () => {
+test('Marstek: transient failure serves from grace period (per device)', async () => {
     captureConsole();
     const marstek = freshMarstekModule();
-    
-    let callCount = 0;
+
     let failureMode = false;
-    
-    mockAxiosGet(async (url, config) => {
-        callCount++;
+
+    mockAxiosGet(async (url) => {
         if (url.includes('v2_get_device.php')) {
-            return {
-                data: { code: '2', token: 'test-token-123', msg: 'ok' },
-            };
-        } else if (url.includes('getDeviceList')) {
+            return { data: { code: '2', token: 'test-token-123', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
             if (!failureMode) {
-                // First call succeeds - this establishes the lastGoodReading
-                return {
-                    data: {
-                        code: 1,
-                        msg: 'ok',
-                        data: [
-                            { type: 'VNSE3-0', sn: 'TEST123', soc: 90, charge: 300, discharge: 80, load: 180, pv: 600, grid: 0, report_time: 1731160000 },
-                        ],
-                    },
-                };
-            } else {
-                // Subsequent calls return empty list (transient failure)
-                return {
-                    data: { code: 1, msg: 'ok', data: [] },
-                };
+                return okList([vnse({ soc: 90 }), vnse2({ soc: 55 })]);
             }
+            return okList([]);
         }
         throw new Error('Unexpected URL');
     });
-    
+
     try {
-        // First fetch: establish good reading
         const result1 = await marstek.getMarstekDataForAllDevices(true);
-        assert.equal(result1.length, 1);
         assert.equal(result1[0].soc, 90);
+        assert.equal(result1[1].soc, 55);
         assert.equal(result1[0].fromGracePeriod, false);
-        
-        // Enable failure mode
+
         failureMode = true;
-        
-        // Second fetch: should serve from grace period after retries
+
         const result2 = await marstek.getMarstekDataForAllDevices(true);
-        assert.equal(result2.length, 1);
-        assert.equal(result2[0].soc, 90); // Same as first reading
+        assert.equal(result2[0].soc, 90);
+        assert.equal(result2[1].soc, 55);
         assert.equal(result2[0].fromGracePeriod, true);
-        assert.equal(result2[0].error, null); // Keep null to avoid red error text in app
-        
-        // Check for warning about serving from cache
-        const hasCacheWarning = consoleWarns.some(log => log.includes('Serving last good reading'));
-        assert.equal(hasCacheWarning, true);
+        assert.equal(result2[1].fromGracePeriod, true);
+        assert.equal(result2[0].error, null);
+        assert.equal(consoleWarns.some((log) => log.includes('Serving last good reading')), true);
     } finally {
         restoreAxios();
         restoreConsole();
     }
 });
 
-test('Marstek: failure beyond grace period throws error', async () => {
+test('Marstek: one device stale grace — other fresh from cloud', async () => {
     captureConsole();
     const marstek = freshMarstekModule();
-    
-    let callCount = 0;
-    mockAxiosGet(async (url, config) => {
-        callCount++;
+
+    let dropMarstek2 = false;
+
+    mockAxiosGet(async (url) => {
         if (url.includes('v2_get_device.php')) {
-            return {
-                data: { code: '2', token: 'test-token-123', msg: 'ok' },
-            };
-        } else if (url.includes('getDeviceList')) {
-            // Always return empty list (no prior good reading)
-            return {
-                data: { code: 1, msg: 'ok', data: [] },
-            };
+            return { data: { code: '2', token: 'tok', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            if (!dropMarstek2) {
+                return okList([vnse({ soc: 70 }), vnse2({ soc: 20 })]);
+            }
+            return okList([vnse({ soc: 71 })]);
         }
         throw new Error('Unexpected URL');
     });
-    
+
+    try {
+        await marstek.getMarstekDataForAllDevices(true);
+        dropMarstek2 = true;
+        const result = await marstek.getMarstekDataForAllDevices(true);
+        assert.equal(result[0].soc, 71);
+        assert.equal(result[0].fromGracePeriod, false);
+        assert.equal(result[1].soc, 20);
+        assert.equal(result[1].fromGracePeriod, true);
+        assert.equal(result[1].error, null);
+    } finally {
+        restoreAxios();
+        restoreConsole();
+    }
+});
+
+test('Marstek: failure beyond grace period returns errors for both', async () => {
+    captureConsole();
+    const marstek = freshMarstekModule();
+
+    mockAxiosGet(async (url) => {
+        if (url.includes('v2_get_device.php')) {
+            return { data: { code: '2', token: 'test-token-123', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            return okList([]);
+        }
+        throw new Error('Unexpected URL');
+    });
+
     try {
         const result = await marstek.getMarstekDataForAllDevices();
-        
-        // Should return error result
-        assert.equal(result.length, 1);
+
+        assert.equal(result.length, 2);
         assert.equal(result[0].soc, null);
+        assert.equal(result[1].soc, null);
         assert.equal(result[0].fromGracePeriod, false);
-        assert.ok(result[0].error.includes('device not found'));
-        
-        // Check for error logged
-        const hasError = consoleErrors.some(log => log.includes('Ошибка получения данных Marstek'));
-        assert.equal(hasError, true);
+        assert.ok(result[0].error.includes('not found'));
+        assert.ok(result[1].error.includes('not found'));
+        assert.equal(consoleErrors.some((log) => log.includes('Ошибка получения данных Marstek')), false);
     } finally {
         restoreAxios();
         restoreConsole();
@@ -322,35 +370,26 @@ test('Marstek: failure beyond grace period throws error', async () => {
 test('Marstek: unexpected cloud response code is logged', async () => {
     captureConsole();
     const marstek = freshMarstekModule();
-    
-    let callCount = 0;
-    mockAxiosGet(async (url, config) => {
-        callCount++;
+
+    mockAxiosGet(async (url) => {
         if (url.includes('v2_get_device.php')) {
-            return {
-                data: { code: '2', token: 'test-token-123', msg: 'ok' },
-            };
-        } else if (url.includes('getDeviceList')) {
-            // Return unexpected code
-            return {
-                data: { code: 99, msg: 'unexpected error', data: [] },
-            };
+            return { data: { code: '2', token: 'test-token-123', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            return { data: { code: 99, msg: 'unexpected error', data: [] } };
         }
         throw new Error('Unexpected URL');
     });
-    
+
     try {
         const result = await marstek.getMarstekDataForAllDevices();
-        
-        // Should return error result
-        assert.equal(result.length, 1);
+
+        assert.equal(result.length, 2);
         assert.equal(result[0].error !== null, true);
-        
-        // Check for warning about unexpected response
-        const hasUnexpectedWarning = consoleWarns.some(log => 
-            log.includes('unexpected response') && log.includes('code=99')
+        assert.equal(
+            consoleWarns.some((log) => log.includes('unexpected response') && log.includes('code=99')),
+            true
         );
-        assert.equal(hasUnexpectedWarning, true);
     } finally {
         restoreAxios();
         restoreConsole();
@@ -360,40 +399,29 @@ test('Marstek: unexpected cloud response code is logged', async () => {
 test('Marstek: cache prevents redundant API calls', async () => {
     captureConsole();
     const marstek = freshMarstekModule();
-    
+
     let callCount = 0;
-    mockAxiosGet(async (url, config) => {
+    mockAxiosGet(async (url) => {
         callCount++;
         if (url.includes('v2_get_device.php')) {
-            return {
-                data: { code: '2', token: 'test-token-123', msg: 'ok' },
-            };
-        } else if (url.includes('getDeviceList')) {
-            return {
-                data: {
-                    code: 1,
-                    msg: 'ok',
-                    data: [
-                        { type: 'VNSE3-0', sn: 'TEST123', soc: 85, charge: 250, discharge: 100, load: 150, pv: 500, grid: 0, report_time: 1731160000 },
-                    ],
-                },
-            };
+            return { data: { code: '2', token: 'test-token-123', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            return okList([vnse(), vnse2()]);
         }
         throw new Error('Unexpected URL');
     });
-    
+
     try {
-        // First fetch
         const result1 = await marstek.getMarstekDataForAllDevices();
         assert.equal(result1[0].soc, 85);
         const initialCallCount = callCount;
-        
-        // Second fetch without forceRefresh (should use cache)
+
         const result2 = await marstek.getMarstekDataForAllDevices();
         assert.equal(result2[0].soc, 85);
+        assert.equal(result2[1].deviceId, 'marstek2');
         assert.equal(callCount, initialCallCount, 'Should not make additional API calls when cache is fresh');
-        
-        // Third fetch with forceRefresh (should make API calls)
+
         const result3 = await marstek.getMarstekDataForAllDevices(true);
         assert.equal(result3[0].soc, 85);
         assert.ok(callCount > initialCallCount, 'Should make API calls when forceRefresh is true');
@@ -404,18 +432,16 @@ test('Marstek: cache prevents redundant API calls', async () => {
 });
 
 test('Marstek: no credentials returns empty array', async () => {
-    // Temporarily unset credentials
     const savedEmail = process.env.MARSTEK_EMAIL;
     const savedPassword = process.env.MARSTEK_PASSWORD;
     delete process.env.MARSTEK_EMAIL;
     delete process.env.MARSTEK_PASSWORD;
-    
+
     try {
         const marstek = freshMarstekModule();
         const result = await marstek.getMarstekDataForAllDevices();
         assert.deepStrictEqual(result, []);
     } finally {
-        // Restore credentials
         process.env.MARSTEK_EMAIL = savedEmail;
         process.env.MARSTEK_PASSWORD = savedPassword;
     }
@@ -423,23 +449,67 @@ test('Marstek: no credentials returns empty array', async () => {
 
 test('Marstek: isMarstekEnabled checks credentials', () => {
     const marstek = freshMarstekModule();
-    
+
     assert.equal(marstek.isMarstekEnabled(), true);
-    
+
     const savedEmail = process.env.MARSTEK_EMAIL;
     delete process.env.MARSTEK_EMAIL;
-    
-    // Need fresh module to see env change
+
     delete require.cache[require.resolve('../marstek.js')];
-    const marstek2 = require('../marstek.js');
-    assert.equal(marstek2.isMarstekEnabled(), false);
-    
+    const marstekReloaded = require('../marstek.js');
+    assert.equal(marstekReloaded.isMarstekEnabled(), false);
+
     process.env.MARSTEK_EMAIL = savedEmail;
 });
 
 test('Marstek: getPollIntervalMs returns configured value', () => {
     const marstek = freshMarstekModule();
     assert.equal(marstek.getPollIntervalMs(), 300000);
+});
+
+test('Marstek: MARSTEK_DEVID / MARSTEK2_DEVID env overrides', async () => {
+    process.env.MARSTEK_DEVID = 'custom-devid-1';
+    process.env.MARSTEK2_DEVID = 'custom-devid-2';
+    captureConsole();
+    const marstek = freshMarstekModule();
+
+    mockAxiosGet(async (url) => {
+        if (url.includes('v2_get_device.php')) {
+            return { data: { code: '2', token: 'tok', msg: 'ok' } };
+        }
+        if (url.includes('getDeviceList')) {
+            return okList([
+                vnse({ devid: 'custom-devid-1', sn: 'OTHER1', soc: 11 }),
+                vnse2({ devid: 'custom-devid-2', sn: 'OTHER2', soc: 22 }),
+            ]);
+        }
+        throw new Error('Unexpected URL');
+    });
+
+    try {
+        const configs = marstek.getConfiguredDevices();
+        assert.equal(configs[0].devid, 'custom-devid-1');
+        assert.equal(configs[1].devid, 'custom-devid-2');
+
+        const result = await marstek.getMarstekDataForAllDevices();
+        assert.equal(result[0].soc, 11);
+        assert.equal(result[1].soc, 22);
+    } finally {
+        delete process.env.MARSTEK_DEVID;
+        delete process.env.MARSTEK2_DEVID;
+        restoreAxios();
+        restoreConsole();
+    }
+});
+
+test('Marstek: findCloudDevice prefers devid over SN', () => {
+    const marstek = freshMarstekModule();
+    const devices = [
+        { devid: 'x', sn: MARSTEK_SN, soc: 1 },
+        { devid: MARSTEK_DEVID, sn: 'other', soc: 2 },
+    ];
+    const found = marstek.findCloudDevice(devices, marstek.getConfiguredDevices()[0]);
+    assert.equal(found.soc, 2);
 });
 
 console.log('All Marstek tests passed!');

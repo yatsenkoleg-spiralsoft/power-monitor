@@ -142,6 +142,7 @@ const DEVICE_SORT_ORDER = [
     HEATER_DEVICE_ID,
     'ecoflow',
     'marstek',
+    'marstek2',
     KITCHEN_LIGHT_DEVICE_ID,
     BOILER_DEVICE_ID,
     PLANT_LIGHT_DEVICE_ID,
@@ -227,7 +228,7 @@ function mapEcoflowToDevice({ chargeLevel, voltageV, consumptionW, inputW }) {
     const hasData = chargeLevel !== null || voltageV !== null || consumptionW !== null || inputW !== null;
     return {
         deviceId: 'ecoflow',
-        deviceName: 'Экофлошка',
+        deviceName: ecoflow.getEcoFlowDeviceName(ecoflow.getConfiguredDevices()[0], 0),
         isOnline: hasData,
         responseTimeMs: null,
         switchOn: null,
@@ -1209,10 +1210,25 @@ process.on('SIGINT', async () => {
     process.exit(0);
 });
 
-// Запуск сервера
-app.listen(PORT, () => {
-    console.log(`Сервис мониторинга запущен на порту ${PORT}`);
-    console.log(`Окружение: ${process.env.NODE_ENV || 'development'}`);
-});
+// Запуск сервера: one-time DB migrations (e.g. marstek→marstek2 history) before accept traffic
+async function startServer() {
+    try {
+        await db.runStartupMigrations();
+    } catch (err) {
+        console.error('Ошибка startup-миграций:', err.message);
+        throw err;
+    }
+    app.listen(PORT, () => {
+        console.log(`Сервис мониторинга запущен на порту ${PORT}`);
+        console.log(`Окружение: ${process.env.NODE_ENV || 'development'}`);
+    });
+}
+
+if (require.main === module) {
+    startServer().catch((err) => {
+        console.error('Не удалось запустить сервис:', err);
+        process.exit(1);
+    });
+}
 
 module.exports = app;

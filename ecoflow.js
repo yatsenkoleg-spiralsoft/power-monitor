@@ -13,6 +13,12 @@ const ECOFLOW_HOST = process.env.ECOFLOW_HOST || 'https://api.ecoflow.com';
 const ECOFLOW_DEVICE_SN = process.env.ECOFLOW_DEVICE_SN; // Legacy: single device
 const ECOFLOW_DEVICE_SNS = process.env.ECOFLOW_DEVICE_SNS; // New: comma-separated list
 
+/** Display names keyed by serial number (preferred over list index). */
+const ECOFLOW_NAME_BY_SN = {
+    R351ZEB4HG5G0135: 'Экофлошка Макс (кухня)', // DELTA 2 Max
+    R331ZE1A9H8B0319: 'Экофлошка 2 (кот)', // DELTA 2
+};
+
 function getConfiguredDevices() {
     const devices = [];
     if (ECOFLOW_DEVICE_SNS) {
@@ -23,6 +29,19 @@ function getConfiguredDevices() {
         devices.push(ECOFLOW_DEVICE_SN);
     }
     return devices;
+}
+
+/**
+ * Resolve EcoFlow display name: SN map first, then index fallback.
+ * @param {string} deviceSn
+ * @param {number} index
+ * @returns {string}
+ */
+function getEcoFlowDeviceName(deviceSn, index) {
+    if (deviceSn && ECOFLOW_NAME_BY_SN[deviceSn]) {
+        return ECOFLOW_NAME_BY_SN[deviceSn];
+    }
+    return index === 0 ? 'Экофлошка' : `Экофлошка ${index + 1}`;
 }
 
 // --- Кэш для повторных вызовов (per-device) ---
@@ -272,7 +291,7 @@ async function getEcoFlowDataForAllDevices(forceRefresh = false) {
                 
                 // Generate simple device ID: "ecoflow" for first, "ecoflow2" for second, etc.
                 const deviceId = index === 0 ? 'ecoflow' : `ecoflow${index + 1}`;
-                const deviceName = index === 0 ? 'Экофлошка' : `Экофлошка ${index + 1}`;
+                const deviceName = getEcoFlowDeviceName(deviceSn, index);
                 
                 return {
                     deviceSn,
@@ -293,7 +312,7 @@ async function getEcoFlowDataForAllDevices(forceRefresh = false) {
                 return {
                     deviceSn,
                     deviceId,
-                    deviceName: index === 0 ? 'Экофлошка' : `Экофлошка ${index + 1}`,
+                    deviceName: getEcoFlowDeviceName(deviceSn, index),
                     model: null,
                     chargeLevel: null,
                     voltageV: null,
@@ -352,6 +371,7 @@ module.exports = {
     getEcoFlowVoltageAndConsumption,
     getEcoFlowDataForAllDevices,
     getConfiguredDevices,
+    getEcoFlowDeviceName,
     getCloudOnlineMap,
     fetchEcoFlowStatus
 };

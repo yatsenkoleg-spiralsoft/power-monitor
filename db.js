@@ -27,6 +27,11 @@ if (!dbConfig.host || !dbConfig.database || !dbConfig.user || !dbConfig.password
 // Создаем пул подключений
 let pool = null;
 let gridStateMigrationComplete = false;
+let startupMigrationsComplete = false;
+
+/** Cutover: wrong battery (new unit) started being recorded under device_id=marstek */
+const MARSTEK2_HISTORY_CUTOVER_UTC = '2026-12-31 15:51:30';
+const MARSTEK2_HISTORY_MIGRATION_ID = '012_reassign_marstek2_history';
 
 /**
  * Получает или создает пул подключений к MySQL
@@ -135,6 +140,148 @@ async function ensureGridStateMigration() {
         console.error('Ошибка миграции grid_state:', error.message);
         throw error;
     }
+}
+
+/**
+ * Ensures schema_migrations tracking table exists (idempotent).
+ * @param {import('mysql2/promise').Pool} [poolOverride]
+ */
+async function ensureSchemaMigrationsTable(poolOverride = null) {
+    const p = poolOverride || getPool();
+    await p.execute(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            id VARCHAR(128) NOT NULL,
+            applied_at DATETIME NOT NULL COMMENT 'UTC when migration finished',
+            PRIMARY KEY (id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+        COMMENT='Applied one-time SQL/data migrations'
+    `);
+}
+
+/**
+ * One-time: rows stored as device_id=marstek from 2026-12-31 15:51:30 UTC onward
+ * actually belong to the new Venus E 3.0 (marstek2). Upper bound is migration run
+ * time so post-deploy writes of the original unit under marstek are not moved.
+ * Recorded in schema_migrations so it runs once at startup.
+ *
+ * Tables: power_status (raw/minute/history source); daily_stats if present
+ * (UNIQUE date+device_id — delete colliding marstek2 rows then rename).
+ * @param {import('mysql2/promise').Pool} [poolOverride] - for unit tests
+ */
+async function ensureMarstek2HistoryMigration(poolOverride = null) {
+    const pool = poolOverride || getPool();
+    await ensureSchemaMigrationsTable(pool);
+
+    const [existing] = await pool.execute(
+        'SELECT id FROM schema_migrations WHERE id = ? LIMIT 1',
+        [MARSTEK2_HISTORY_MIGRATION_ID]
+    );
+    if (existing.length > 0) {
+        return { applied: false, reason: 'already_applied' };
+    }
+
+    // Capture upper bound before UPDATE so concurrent correct marstek writes after
+    // this moment are not moved (and migration is marked applied immediately after).
+    const [[nowRow]] = await pool.query('SELECT UTC_TIMESTAMP() AS now_utc');
+    const upperBound = nowRow.now_utc;
+
+    console.log(
+        `Миграция ${MARSTEK2_HISTORY_MIGRATION_ID}: reassign marstek → marstek2 ` +
+        `for [${MARSTEK2_HISTORY_CUTOVER_UTC}, ${upperBound instanceof Date ? upperBound.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '') : upperBound}) UTC`
+    );
+
+    const [psResult] = await pool.execute(
+        `UPDATE power_status
+         SET device_id = 'marstek2',
+             device_name = 'Марстек 2'
+         WHERE device_id = 'marstek'
+           AND \`timestamp\` >= ?
+           AND \`timestamp\` < ?`,
+        [MARSTEK2_HISTORY_CUTOVER_UTC, upperBound]
+    );
+
+    // Rename remaining original-unit rows (pre-cutover + any already-correct post-deploy)
+    await pool.execute(
+        `UPDATE power_status
+         SET device_name = 'Марстек'
+         WHERE device_id = 'marstek'
+           AND (device_name IS NULL OR device_name <> 'Марстек')`
+    );
+
+    // daily_stats may be unused, but schema defines UNIQUE(date, device_id)
+    let dailyUpdated = 0;
+    let dailyDeleted = 0;
+    try {
+        const [tables] = await pool.execute(
+            `SELECT TABLE_NAME FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'daily_stats'`,
+            [dbConfig.database]
+        );
+        if (tables.length > 0) {
+            const cutoverDate = MARSTEK2_HISTORY_CUTOVER_UTC.slice(0, 10); // YYYY-MM-DD UTC
+            const [delResult] = await pool.execute(
+                `DELETE ds FROM daily_stats ds
+                 INNER JOIN daily_stats other
+                   ON other.date = ds.date AND other.device_id = 'marstek2'
+                 WHERE ds.device_id = 'marstek'
+                   AND ds.date >= ?`,
+                [cutoverDate]
+            );
+            dailyDeleted = delResult.affectedRows || 0;
+
+            const [updResult] = await pool.execute(
+                `UPDATE daily_stats
+                 SET device_id = 'marstek2',
+                     device_name = 'Марстек 2'
+                 WHERE device_id = 'marstek'
+                   AND date >= ?`,
+                [cutoverDate]
+            );
+            dailyUpdated = updResult.affectedRows || 0;
+        }
+    } catch (dailyErr) {
+        console.warn(`Миграция ${MARSTEK2_HISTORY_MIGRATION_ID}: daily_stats skipped:`, dailyErr.message);
+    }
+
+    try {
+        await pool.execute(
+            'INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)',
+            [MARSTEK2_HISTORY_MIGRATION_ID, upperBound]
+        );
+    } catch (insertErr) {
+        // Concurrent Cloud Run instance already recorded the migration
+        if (insertErr && (insertErr.code === 'ER_DUP_ENTRY' || insertErr.errno === 1062)) {
+            console.log(`Миграция ${MARSTEK2_HISTORY_MIGRATION_ID}: already recorded by another instance`);
+            return {
+                applied: false,
+                reason: 'race_already_applied',
+                powerStatusUpdated: psResult.affectedRows || 0,
+            };
+        }
+        throw insertErr;
+    }
+
+    console.log(
+        `Миграция ${MARSTEK2_HISTORY_MIGRATION_ID} завершена: ` +
+        `power_status=${psResult.affectedRows || 0}, daily_stats updated=${dailyUpdated} deleted_dupes=${dailyDeleted}`
+    );
+
+    return {
+        applied: true,
+        powerStatusUpdated: psResult.affectedRows || 0,
+        dailyStatsUpdated: dailyUpdated,
+        dailyStatsDeleted: dailyDeleted,
+        upperBound,
+    };
+}
+
+/**
+ * Startup migrations that must finish before the new revision serves traffic.
+ */
+async function runStartupMigrations() {
+    if (startupMigrationsComplete) return;
+    await ensureMarstek2HistoryMigration();
+    startupMigrationsComplete = true;
 }
 
 /**
@@ -1113,6 +1260,11 @@ module.exports = {
     getPool,
     closePool,
     ensureGridStateMigration,
+    ensureSchemaMigrationsTable,
+    ensureMarstek2HistoryMigration,
+    runStartupMigrations,
+    MARSTEK2_HISTORY_CUTOVER_UTC,
+    MARSTEK2_HISTORY_MIGRATION_ID,
     savePowerStatus,
     getStats,
     getDailyDetails,

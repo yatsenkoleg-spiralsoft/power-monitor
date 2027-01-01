@@ -8,17 +8,36 @@ const MARSTEK_POLL_INTERVAL_MS = parseInt(process.env.MARSTEK_POLL_INTERVAL_MS |
 const MARSTEK_LOGIN_URL = 'https://eu.hamedata.com/app/Solar/v2_get_device.php';
 const MARSTEK_STATUS_URL = 'https://eu.hamedata.com/ems/api/v1/getDeviceList';
 
+/** @typedef {{ deviceId: string, deviceName: string, devid: string, sn: string }} MarstekDeviceConfig */
+
+/** Fixed mapping: storage device_id → cloud devid/SN (env overrides devid). */
+const MARSTEK_DEVICE_CONFIGS = [
+    {
+        deviceId: 'marstek',
+        deviceName: 'Марстек',
+        devid: process.env.MARSTEK_DEVID || '294401313950524550110136',
+        sn: 'HVE362262006678',
+    },
+    {
+        deviceId: 'marstek2',
+        deviceName: 'Марстек 2',
+        devid: process.env.MARSTEK2_DEVID || '235f05383854504750110136',
+        sn: 'HVE362264004348',
+    },
+];
+
 // Cache token between polls
 let cachedToken = null;
 let tokenCachedAt = 0;
 
-// Cache status for short duration
+// Short TTL cache for the whole poll result (array of device readings)
 const CACHE_TTL_MS = 30 * 1000; // 30 seconds
-let deviceCache = { state: null, cachedAt: 0, inFlightFetch: null };
+let listCache = { states: null, cachedAt: 0, inFlightFetch: null };
 
-// Last good reading cache for grace period during transient failures
+// Last good reading cache per device_id for grace period during transient failures
 const GRACE_PERIOD_MS = 15 * 60 * 1000; // 15 minutes
-let lastGoodReading = { state: null, cachedAt: 0 };
+/** @type {Map<string, { state: object, cachedAt: number }>} */
+const lastGoodByDeviceId = new Map();
 
 /**
  * Compute MD5 hash for password
@@ -27,6 +46,26 @@ let lastGoodReading = { state: null, cachedAt: 0 };
  */
 function md5Hash(password) {
     return crypto.createHash('md5').update(password).digest('hex');
+}
+
+/**
+ * @returns {MarstekDeviceConfig[]}
+ */
+function getConfiguredDevices() {
+    return MARSTEK_DEVICE_CONFIGS;
+}
+
+/**
+ * Pick a cloud device by configured devid, falling back to SN.
+ * @param {Array<object>} devices
+ * @param {MarstekDeviceConfig} config
+ * @returns {object|undefined}
+ */
+function findCloudDevice(devices, config) {
+    if (!Array.isArray(devices) || !config) return undefined;
+    const byDevid = devices.find((d) => d && String(d.devid) === String(config.devid));
+    if (byDevid) return byDevid;
+    return devices.find((d) => d && String(d.sn) === String(config.sn));
 }
 
 /**
@@ -102,9 +141,123 @@ async function getDeviceStatus(token) {
 }
 
 /**
- * Fetch Marstek battery status with retry on token expiration and resilience for transient failures
+ * Map one cloud device payload to the stored/API shape.
+ * @param {object} deviceState
+ * @param {MarstekDeviceConfig} config
+ * @param {boolean} fromGracePeriod
+ * @returns {object}
+ */
+function mapDeviceReading(deviceState, config, fromGracePeriod) {
+    const soc = deviceState.soc != null ? Number(deviceState.soc) : null;
+    const charge = deviceState.charge != null ? Number(deviceState.charge) : null;
+    const discharge = deviceState.discharge != null ? Number(deviceState.discharge) : null;
+    const load = deviceState.load != null ? Number(deviceState.load) : null;
+    const pv = deviceState.pv != null ? Number(deviceState.pv) : null;
+    const grid = deviceState.grid != null ? Number(deviceState.grid) : null;
+    const reportTime = deviceState.report_time ? new Date(deviceState.report_time * 1000) : null;
+
+    return {
+        deviceSn: deviceState.sn || deviceState.devid || config.sn || 'unknown',
+        deviceId: config.deviceId,
+        deviceName: config.deviceName,
+        soc: soc !== null && !isNaN(soc) ? Math.max(0, Math.min(100, soc)) : null,
+        charge: charge !== null && !isNaN(charge) ? charge : null,
+        discharge: discharge !== null && !isNaN(discharge) ? discharge : null,
+        load: load !== null && !isNaN(load) ? load : null,
+        pv: pv !== null && !isNaN(pv) ? pv : null,
+        grid: grid !== null && !isNaN(grid) ? grid : null,
+        reportTime,
+        error: null,
+        fromGracePeriod,
+    };
+}
+
+/**
+ * Error / empty reading for one configured device.
+ * @param {MarstekDeviceConfig} config
+ * @param {string} errorMessage
+ */
+function errorReading(config, errorMessage) {
+    return {
+        deviceSn: config.sn || 'unknown',
+        deviceId: config.deviceId,
+        deviceName: config.deviceName,
+        soc: null,
+        charge: null,
+        discharge: null,
+        load: null,
+        pv: null,
+        grid: null,
+        reportTime: null,
+        error: errorMessage,
+        fromGracePeriod: false,
+    };
+}
+
+/**
+ * Resolve one configured device from a fresh cloud list, or grace-period cache.
+ * @param {Array<object>} devices
+ * @param {MarstekDeviceConfig} config
+ * @param {{ rawCode: *, rawMsg: * }} meta
+ * @param {number} now
+ */
+function resolveOneDevice(devices, config, meta, now) {
+    const found = findCloudDevice(devices, config);
+    if (found) {
+        lastGoodByDeviceId.set(config.deviceId, { state: found, cachedAt: now });
+        return mapDeviceReading(found, config, false);
+    }
+
+    const lastGood = lastGoodByDeviceId.get(config.deviceId);
+    if (lastGood && now - lastGood.cachedAt < GRACE_PERIOD_MS) {
+        const age = Math.round((now - lastGood.cachedAt) / 1000);
+        console.warn(
+            `Marstek ${config.deviceId} (${config.devid}) not found. Serving last good reading from ${age}s ago (within grace period).`
+        );
+        return mapDeviceReading(lastGood.state, config, true);
+    }
+
+    console.warn(
+        `Marstek ${config.deviceId} not found. Cloud response: code=${meta.rawCode}, msg=${meta.rawMsg}, deviceCount=${devices.length}`
+    );
+    return errorReading(
+        config,
+        `Marstek device ${config.deviceId} not found in account (devid=${config.devid}, cloud code=${meta.rawCode})`
+    );
+}
+
+/**
+ * Serve all configured devices from per-device grace caches, if any are fresh.
+ * Used when the whole cloud fetch fails.
+ * @param {Error} err
+ * @param {number} now
+ * @returns {Array<object>|null} readings or null if none within grace
+ */
+function tryGraceForAll(err, now) {
+    const configs = getConfiguredDevices();
+    const results = [];
+    let anyGrace = false;
+    for (const config of configs) {
+        const lastGood = lastGoodByDeviceId.get(config.deviceId);
+        if (lastGood && now - lastGood.cachedAt < GRACE_PERIOD_MS) {
+            const age = Math.round((now - lastGood.cachedAt) / 1000);
+            console.warn(
+                `Marstek ${config.deviceId} fetch failed: ${err.message}. Serving last good reading from ${age}s ago (within grace period).`
+            );
+            results.push(mapDeviceReading(lastGood.state, config, true));
+            anyGrace = true;
+        } else {
+            results.push(errorReading(config, err.message));
+        }
+    }
+    return anyGrace ? results : null;
+}
+
+/**
+ * Fetch Marstek battery status for all configured devices.
+ * Shared cloud call; per-device short cache + grace-period reading.
  * @param {boolean} forceRefresh
- * @returns {Promise<{ deviceState: Record<string, any>, lastUpdate: Date, fromGracePeriod: boolean }>}
+ * @returns {Promise<Array<object>>}
  */
 async function fetchMarstekStatus(forceRefresh = false) {
     if (!MARSTEK_EMAIL || !MARSTEK_PASSWORD) {
@@ -112,26 +265,22 @@ async function fetchMarstekStatus(forceRefresh = false) {
     }
 
     const now = Date.now();
-    if (!forceRefresh && deviceCache.state && now - deviceCache.cachedAt < CACHE_TTL_MS) {
-        return {
-            deviceState: deviceCache.state,
-            lastUpdate: new Date(deviceCache.cachedAt),
-            fromGracePeriod: false,
-        };
+    if (!forceRefresh && listCache.states && now - listCache.cachedAt < CACHE_TTL_MS) {
+        return listCache.states;
     }
 
-    if (deviceCache.inFlightFetch) {
-        return deviceCache.inFlightFetch;
+    if (listCache.inFlightFetch) {
+        return listCache.inFlightFetch;
     }
 
-    deviceCache.inFlightFetch = (async () => {
+    listCache.inFlightFetch = (async () => {
         let token = cachedToken;
         let retryCount = 0;
         const MAX_RETRIES = 1;
+        const configs = getConfiguredDevices();
 
         while (retryCount <= MAX_RETRIES) {
             try {
-                // Try with cached token first, or login if no token
                 if (!token) {
                     token = await login();
                 }
@@ -140,7 +289,6 @@ async function fetchMarstekStatus(forceRefresh = false) {
                 try {
                     result = await getDeviceStatus(token);
                 } catch (error) {
-                    // On token expiration, re-login and retry once
                     if (error.message === 'TOKEN_EXPIRED') {
                         console.log('Marstek token expired, re-logging in...');
                         token = await login();
@@ -151,84 +299,77 @@ async function fetchMarstekStatus(forceRefresh = false) {
                 }
 
                 const { devices, rawCode, rawMsg } = result;
+                const resolvedNow = Date.now();
 
-                // Find VNSE3-0 device
-                const vnse3Device = devices.find(d => d.type === 'VNSE3-0');
-                if (!vnse3Device) {
-                    // Device not found: could be transient issue with cloud API
-                    // Log the response for diagnosis (without logging the token)
-                    console.warn(`Marstek VENUS-E 3.0 device not found. Cloud response: code=${rawCode}, msg=${rawMsg}, deviceCount=${devices.length}`);
-                    
-                    // If this is first attempt, retry once with fresh login
+                // If none of the configured devices are present, retry once with fresh login
+                // (same transient empty-list behavior as before).
+                const anyFound = configs.some((c) => findCloudDevice(devices, c));
+                if (!anyFound) {
+                    console.warn(
+                        `Marstek configured devices not found. Cloud response: code=${rawCode}, msg=${rawMsg}, deviceCount=${devices.length}`
+                    );
                     if (retryCount < MAX_RETRIES) {
-                        console.log('Marstek device not found, re-logging in and retrying...');
+                        console.log('Marstek devices not found, re-logging in and retrying...');
                         retryCount++;
                         token = await login();
                         continue;
                     }
-                    
-                    // All retries exhausted. Check if we have a recent good reading within grace period
-                    if (lastGoodReading.state && now - lastGoodReading.cachedAt < GRACE_PERIOD_MS) {
-                        const age = Math.round((now - lastGoodReading.cachedAt) / 1000);
-                        console.warn(`Marstek device not found after retry. Serving last good reading from ${age}s ago (within grace period).`);
-                        return {
-                            deviceState: lastGoodReading.state,
-                            lastUpdate: new Date(lastGoodReading.cachedAt),
-                            fromGracePeriod: true,
-                        };
+
+                    const graceAll = tryGraceForAll(
+                        new Error(`Marstek devices not found in account (cloud code=${rawCode})`),
+                        resolvedNow
+                    );
+                    if (graceAll) {
+                        listCache.states = graceAll;
+                        listCache.cachedAt = resolvedNow;
+                        return graceAll;
                     }
-                    
-                    // No good reading within grace period, throw error
-                    throw new Error(`Marstek VENUS-E 3.0 device not found in account (cloud code=${rawCode})`);
+
+                    return configs.map((c) =>
+                        errorReading(
+                            c,
+                            `Marstek device ${c.deviceId} not found in account (devid=${c.devid}, cloud code=${rawCode})`
+                        )
+                    );
                 }
 
-                // Success: update both caches
-                deviceCache.state = vnse3Device;
-                deviceCache.cachedAt = Date.now();
-                lastGoodReading.state = vnse3Device;
-                lastGoodReading.cachedAt = deviceCache.cachedAt;
+                // Resolve each device independently (found / grace / error)
+                const readings = configs.map((c) =>
+                    resolveOneDevice(devices, c, { rawCode, rawMsg }, resolvedNow)
+                );
 
-                return {
-                    deviceState: vnse3Device,
-                    lastUpdate: new Date(deviceCache.cachedAt),
-                    fromGracePeriod: false,
-                };
+                listCache.states = readings;
+                listCache.cachedAt = resolvedNow;
+                return readings;
             } catch (err) {
-                // If we've exhausted retries, check grace period as fallback
                 if (retryCount >= MAX_RETRIES) {
-                    if (lastGoodReading.state && now - lastGoodReading.cachedAt < GRACE_PERIOD_MS) {
-                        const age = Math.round((now - lastGoodReading.cachedAt) / 1000);
-                        console.warn(`Marstek fetch failed: ${err.message}. Serving last good reading from ${age}s ago (within grace period).`);
-                        return {
-                            deviceState: lastGoodReading.state,
-                            lastUpdate: new Date(lastGoodReading.cachedAt),
-                            fromGracePeriod: true,
-                        };
+                    const graceAll = tryGraceForAll(err, Date.now());
+                    if (graceAll) {
+                        listCache.states = graceAll;
+                        listCache.cachedAt = Date.now();
+                        return graceAll;
                     }
                     throw err;
                 }
-                
-                // For unexpected errors on first attempt, retry once
+
                 if (retryCount < MAX_RETRIES && err.message !== 'TOKEN_EXPIRED') {
                     console.warn(`Marstek fetch error on attempt ${retryCount + 1}: ${err.message}. Retrying...`);
                     retryCount++;
-                    token = null; // Force fresh login on retry
+                    token = null;
                     continue;
                 }
-                
+
                 throw err;
             }
         }
 
-        // Should not reach here, but for safety
         throw new Error('Marstek fetch: max retries exhausted');
     })();
 
     try {
-        const result = await deviceCache.inFlightFetch;
-        return result;
+        return await listCache.inFlightFetch;
     } finally {
-        deviceCache.inFlightFetch = null;
+        listCache.inFlightFetch = null;
     }
 }
 
@@ -243,46 +384,10 @@ async function getMarstekDataForAllDevices(forceRefresh = false) {
     }
 
     try {
-        const { deviceState, fromGracePeriod } = await fetchMarstekStatus(forceRefresh);
-
-        const soc = deviceState.soc != null ? Number(deviceState.soc) : null;
-        const charge = deviceState.charge != null ? Number(deviceState.charge) : null;
-        const discharge = deviceState.discharge != null ? Number(deviceState.discharge) : null;
-        const load = deviceState.load != null ? Number(deviceState.load) : null;
-        const pv = deviceState.pv != null ? Number(deviceState.pv) : null;
-        const grid = deviceState.grid != null ? Number(deviceState.grid) : null;
-        const reportTime = deviceState.report_time ? new Date(deviceState.report_time * 1000) : null;
-
-        return [{
-            deviceSn: deviceState.sn || deviceState.devid || 'unknown',
-            deviceId: 'marstek',
-            deviceName: 'Marstek VENUS-E 3.0',
-            soc: soc !== null && !isNaN(soc) ? Math.max(0, Math.min(100, soc)) : null,
-            charge: charge !== null && !isNaN(charge) ? charge : null,
-            discharge: discharge !== null && !isNaN(discharge) ? discharge : null,
-            load: load !== null && !isNaN(load) ? load : null,
-            pv: pv !== null && !isNaN(pv) ? pv : null,
-            grid: grid !== null && !isNaN(grid) ? grid : null,
-            reportTime,
-            error: null, // Keep null even during grace period (red error text in app)
-            fromGracePeriod,
-        }];
+        return await fetchMarstekStatus(forceRefresh);
     } catch (error) {
         console.error('Ошибка получения данных Marstek:', error.message);
-        return [{
-            deviceSn: 'unknown',
-            deviceId: 'marstek',
-            deviceName: 'Marstek VENUS-E 3.0',
-            soc: null,
-            charge: null,
-            discharge: null,
-            load: null,
-            pv: null,
-            grid: null,
-            reportTime: null,
-            error: error.message,
-            fromGracePeriod: false,
-        }];
+        return getConfiguredDevices().map((c) => errorReading(c, error.message));
     }
 }
 
@@ -307,4 +412,6 @@ module.exports = {
     isMarstekEnabled,
     getPollIntervalMs,
     fetchMarstekStatus,
+    getConfiguredDevices,
+    findCloudDevice,
 };
