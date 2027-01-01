@@ -26,9 +26,63 @@ function initFirebase() {
 }
 
 /**
- * @param {{ gridPresent: boolean, chargePercent: number|null, timestamp: string, notifyGridChange?: boolean }} payload
+ * FCM data values are always strings. Round known SOC; use '' when unknown.
+ * @param {number|null|undefined} value
+ * @returns {string}
  */
-async function sendPowerStatusPush({ gridPresent, chargePercent, timestamp, notifyGridChange = false }) {
+function toPercentString(value) {
+    return value != null ? String(Math.round(value)) : '';
+}
+
+/**
+ * Build data payload for type=power_status (grid + EcoFlow + Marstek SOC).
+ * charge_percent kept for older app versions; marstek*_percent is what notifications should show.
+ * @param {{
+ *   gridPresent: boolean,
+ *   chargePercent?: number|null,
+ *   timestamp?: string,
+ *   notifyGridChange?: boolean,
+ *   marstek1Percent?: number|null,
+ *   marstek2Percent?: number|null,
+ * }} payload
+ */
+function buildPowerStatusData({
+    gridPresent,
+    chargePercent = null,
+    timestamp,
+    notifyGridChange = false,
+    marstek1Percent = null,
+    marstek2Percent = null,
+}) {
+    return {
+        type: 'power_status',
+        grid_present: gridPresent ? '1' : '0',
+        charge_percent: toPercentString(chargePercent),
+        marstek1_percent: toPercentString(marstek1Percent),
+        marstek2_percent: toPercentString(marstek2Percent),
+        timestamp: timestamp || new Date().toISOString(),
+        notify_grid: notifyGridChange ? '1' : '0',
+    };
+}
+
+/**
+ * @param {{
+ *   gridPresent: boolean,
+ *   chargePercent: number|null,
+ *   timestamp: string,
+ *   notifyGridChange?: boolean,
+ *   marstek1Percent?: number|null,
+ *   marstek2Percent?: number|null,
+ * }} payload
+ */
+async function sendPowerStatusPush({
+    gridPresent,
+    chargePercent,
+    timestamp,
+    notifyGridChange = false,
+    marstek1Percent = null,
+    marstek2Percent = null,
+}) {
     if (!initFirebase()) {
         return { sent: 0, failed: 0, skipped: true };
     }
@@ -39,13 +93,14 @@ async function sendPowerStatusPush({ gridPresent, chargePercent, timestamp, noti
         return { sent: 0, failed: 0, skipped: true };
     }
 
-    const data = {
-        type: 'power_status',
-        grid_present: gridPresent ? '1' : '0',
-        charge_percent: chargePercent != null ? String(Math.round(chargePercent)) : '',
-        timestamp: timestamp || new Date().toISOString(),
-        notify_grid: notifyGridChange ? '1' : '0',
-    };
+    const data = buildPowerStatusData({
+        gridPresent,
+        chargePercent,
+        timestamp,
+        notifyGridChange,
+        marstek1Percent,
+        marstek2Percent,
+    });
 
     const message = {
         data,
@@ -221,4 +276,6 @@ module.exports = {
     sendAlertPush,
     sendGridChangeNotification,
     sendTodoUpdatePush,
+    buildPowerStatusData,
+    toPercentString,
 };
