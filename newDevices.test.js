@@ -266,3 +266,37 @@ test('API endpoint compatibility: existing response contracts unchanged', () => 
     
     assert.ok(true, 'Existing API response contracts maintained for backward compatibility');
 });
+
+test('EcoFlow display names map by SN with index fallback', () => {
+    const ecoflow = require('./ecoflow');
+    assert.equal(
+        ecoflow.getEcoFlowDeviceName('R351ZEB4HG5G0135', 0),
+        'Экофлошка Макс (кухня)'
+    );
+    assert.equal(
+        ecoflow.getEcoFlowDeviceName('R331ZE1A9H8B0319', 1),
+        'Экофлошка 2 (кот)'
+    );
+    // SN map wins even if index would suggest another label
+    assert.equal(
+        ecoflow.getEcoFlowDeviceName('R331ZE1A9H8B0319', 0),
+        'Экофлошка 2 (кот)'
+    );
+    assert.equal(ecoflow.getEcoFlowDeviceName('UNKNOWN-SN', 0), 'Экофлошка');
+    assert.equal(ecoflow.getEcoFlowDeviceName('UNKNOWN-SN', 2), 'Экофлошка 3');
+});
+
+test('Marstek configured devices: devid defaults and Ukrainian names', () => {
+    process.env.MARSTEK_EMAIL = process.env.MARSTEK_EMAIL || 'x@y.z';
+    process.env.MARSTEK_PASSWORD = process.env.MARSTEK_PASSWORD || 'pw';
+    delete require.cache[require.resolve('./marstek')];
+    const marstek = require('./marstek');
+    const configs = marstek.getConfiguredDevices();
+    assert.equal(configs.length, 2);
+    assert.equal(configs[0].deviceId, 'marstek');
+    assert.equal(configs[0].deviceName, 'Марстек');
+    assert.equal(configs[0].devid, '294401313950524550110136');
+    assert.equal(configs[1].deviceId, 'marstek2');
+    assert.equal(configs[1].deviceName, 'Марстек 2');
+    assert.equal(configs[1].devid, '235f05383854504750110136');
+});

@@ -91,6 +91,34 @@ This document describes all monitored Tuya devices, their API endpoints, data ma
   }
   ```
 
+### Marstek Venus E 3.0 batteries (Hame/Marstek cloud)
+
+Two `VNSE3-0` units share one Marstek cloud account. Selection is by **devid** (fallback **SN**), never by “first VNSE3-0”.
+
+| Storage `device_id` | Display name | Cloud devid (default) | SN | Cloud name |
+|---------------------|--------------|------------------------|----|------------|
+| `marstek` | Марстек | `294401313950524550110136` | `HVE362262006678` | MST |
+| `marstek2` | Марстек 2 | `235f05383854504750110136` | `HVE362264004348` | Zal Venus E 3.0 |
+
+**Env overrides:** `MARSTEK_DEVID`, `MARSTEK2_DEVID` (defaults above). Auth: `MARSTEK_EMAIL`, `MARSTEK_PASSWORD`. Poll interval: `MARSTEK_POLL_INTERVAL_MS` (default 300000).
+
+**API:** read-only `getDeviceList` only — no config/write endpoints.
+
+**Resilience:** shared login + one cloud list poll; **separate** short TTL cache and 15‑minute grace-period reading per `device_id`. If one unit is missing/stale, the other still saves.
+
+**History note:** from `2026-12-31 15:51:30` UTC until deploy of dual-device selection, polls wrote the new unit under `marstek`. Migration `012_reassign_marstek2_history` moves those `power_status` rows to `marstek2` once at startup (upper bound = migration run UTC).
+
+### EcoFlow stations
+
+Configured via `ECOFLOW_DEVICE_SNS` (comma-separated). `device_id` is still by list index (`ecoflow`, `ecoflow2`, …). Display names prefer SN map:
+
+| SN | Model | `device_id` (typical order) | Name |
+|----|-------|-----------------------------|------|
+| `R351ZEB4HG5G0135` | DELTA 2 Max | `ecoflow` | Экофлошка Макс (кухня) |
+| `R331ZE1A9H8B0319` | DELTA 2 | `ecoflow2` | Экофлошка 2 (кот) |
+
+Unknown SNs fall back to `Экофлошка` / `Экофлошка N`.
+
 ### Control Relays (Lights)
 
 #### Kitchen Light (Свет на кухне)
