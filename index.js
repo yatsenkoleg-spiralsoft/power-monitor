@@ -340,7 +340,7 @@ app.post('/monitor', async (req, res) => {
         // Получаем данные Marstek battery (опционально, только если настроено)
         const marstekPromise = (async () => {
             if (!marstek.isMarstekEnabled()) {
-                return;
+                return [];
             }
             try {
                 const allDevices = await marstek.getMarstekDataForAllDevices();
@@ -390,8 +390,10 @@ app.post('/monitor', async (req, res) => {
                         console.log(`${deviceName}: не удалось получить данные`);
                     }
                 }
+                return allDevices;
             } catch (error) {
                 console.error('Ошибка получения данных Marstek:', error.message);
+                return [];
             }
         })();
         
@@ -479,11 +481,18 @@ app.post('/monitor', async (req, res) => {
         });
         
         // Ждем завершения проверки розеток, получения заряда экофлошки и Marstek
-        const [results, ecoflowCharge] = await Promise.all([
+        const [results, ecoflowCharge, marstekDevices] = await Promise.all([
             Promise.all(checkPromises),
             ecoflowPromise,
             marstekPromise
         ]);
+
+        const marstekList = Array.isArray(marstekDevices) ? marstekDevices : [];
+        const marstek1 = marstekList.find((d) => d && d.deviceId === 'marstek');
+        const marstek2 = marstekList.find((d) => d && d.deviceId === 'marstek2');
+        // SOC from this poll (saved as marstekSocPercent); null → FCM sends ''
+        const marstek1Percent = marstek1 && marstek1.soc != null ? marstek1.soc : null;
+        const marstek2Percent = marstek2 && marstek2.soc != null ? marstek2.soc : null;
         
         // Подсчитываем статистику
         const onlineCount = results.filter(r => r.isOnline).length;
@@ -516,6 +525,8 @@ app.post('/monitor', async (req, res) => {
                 await fcm.sendPowerStatusPush({
                     gridPresent: confirmedPresent,
                     chargePercent: ecoflowCharge,
+                    marstek1Percent,
+                    marstek2Percent,
                     timestamp: pushTimestamp,
                     notifyGridChange: true,
                 });
@@ -526,6 +537,8 @@ app.post('/monitor', async (req, res) => {
                     await fcm.sendPowerStatusPush({
                         gridPresent: confirmedPresent,
                         chargePercent: ecoflowCharge,
+                        marstek1Percent,
+                        marstek2Percent,
                         timestamp: pushTimestamp,
                         notifyGridChange: false,
                     });
